@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""herdr-approve: a Claude Code PermissionRequest hook that lets the Pi's page answer the prompt.
+"""herdr-approve: a Claude Code PermissionRequest hook that lets the web page answer the prompt.
 
-  herdr-approve [seconds]   reads the hook's JSON on stdin, posts the request to herdr-pi and
+  herdr-approve [seconds]   reads the hook's JSON on stdin, posts the request to herdr-hub and
                             waits up to `seconds` (default 900) for Allow, Always allow or Deny
 
 Claude Code shows its own prompt while the hook waits, and whichever answer comes first wins.
-With no answer from the page, or no Pi, the hook prints nothing and the prompt stays.
+With no answer from the page, or no hub, the hook prints nothing and the prompt stays.
 """
 
 from __future__ import annotations
@@ -21,11 +21,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any, NoReturn, Optional
 
-CONFIG_PATH = Path(os.environ.get("HERDR_BOARD_CONFIG", Path.home() / ".config/herdr-board/config.json"))
+import herdr_config
+
+WEB_PORT = 8096
 DEFAULT_WAIT_SECONDS = 900.0
 POLL_SECONDS = 25
 RETRY_SECONDS = 3.0
-LOG = Path.home() / ".cache/herdr-corral/approve.log"
+LOG = Path.home() / ".cache/herdr-coven/approve.log"
 # Questions need answers, and a plan approval also picks a mode; the page's keys handle both.
 SKIPPED_TOOLS = {"AskUserQuestion", "ExitPlanMode"}
 DETAIL_LIMIT = 6000
@@ -41,27 +43,26 @@ def log(message: str) -> None:
         pass
 
 
-def load_config() -> dict[str, Any]:
+def config() -> dict[str, Any]:
     try:
-        return json.loads(CONFIG_PATH.read_text())
-    except (OSError, ValueError):
+        return herdr_config.load()
+    except (OSError, ValueError, SystemExit):
         return {}
 
 
-def pi_url() -> str | None:
-    if os.environ.get("HERDR_PI_URL"):
-        return os.environ["HERDR_PI_URL"].rstrip("/")
-    # pi.web is set once the full Pi service runs; a board-only Pi has no page to ask.
-    pi = load_config().get("pi") or {}
-    return f"https://{pi['host']}:8096" if pi.get("web") and pi.get("host") else None
+def hub_url() -> Optional[str]:
+    """The hub's web page: HERDR_HUB_URL, else hub.host in the board config when hub.web is set."""
+    if os.environ.get("HERDR_HUB_URL"):
+        return os.environ["HERDR_HUB_URL"].rstrip("/")
+    hub = config().get("hub") or {}
+    # hub.web is set once the full hub service runs; a board-only hub has no page to ask.
+    return f"https://{hub['host']}:{WEB_PORT}" if hub.get("web") and hub.get("host") else None
 
 
 def machine_name() -> str:
     if os.environ.get("HERDR_MACHINE"):
         return os.environ["HERDR_MACHINE"]
-    host = socket.gethostname()
-    names = load_config().get("machines") or {}
-    return names.get(host) or names.get(host.split(".")[0]) or host.split(".")[0]
+    return herdr_config.machine_for_host(socket.gethostname(), config().get("machines") or {})
 
 
 def clip(text: str, limit: int) -> str:
@@ -107,7 +108,10 @@ def always_label(suggestions: list[dict[str, Any]]) -> Optional[str]:
 def call(method: str, path: str, body: Optional[dict[str, Any]] = None, timeout: float = 10) -> dict[str, Any]:
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
-    request = urllib.request.Request(str(pi_url()) + path, data=data, headers=headers, method=method)
+    base = hub_url()
+    if not base:
+        raise OSError("no hub in the board config")
+    request = urllib.request.Request(base + path, data=data, headers=headers, method=method)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read())
 
@@ -131,7 +135,7 @@ def wait_for_answer(approval_id: str, deadline: float) -> Optional[dict[str, Any
         try:
             approval = call("GET", f"/api/approvals/{approval_id}?wait={wait}", timeout=wait + 15)
         except urllib.error.HTTPError as error:
-            log(f"{approval_id}: the Pi answered {error.code}, giving up")
+            log(f"{approval_id}: the hub answered {error.code}, giving up")
             return None
         except (OSError, ValueError) as error:
             log(f"{approval_id}: poll failed: {error}")
@@ -180,13 +184,11 @@ def main(argv: list[str]) -> None:
         return
     if not hook.get("tool_name") or hook["tool_name"] in SKIPPED_TOOLS:
         return
-    if not pi_url():
-        return
     seconds = float(argv[0]) if argv else DEFAULT_WAIT_SECONDS
     try:
         approval_id = call("POST", "/api/approvals", build_request(hook, terminal, seconds))["id"]
     except (OSError, ValueError, KeyError) as error:
-        log(f"{hook['tool_name']} on {terminal}: couldn't reach the Pi: {error}")
+        log(f"{hook['tool_name']} on {terminal}: couldn't reach the hub: {error}")
         return
 
     def stop(*_: object) -> None:

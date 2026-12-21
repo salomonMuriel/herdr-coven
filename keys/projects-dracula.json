@@ -5,7 +5,9 @@
       "cmd-shift-k": "projects.new-task",
       "cmd-j": "projects.next-needs-you",
       "cmd-y": "projects.today",
-      "cmd-shift-n": "projects.scratch"
+      "cmd-u": "projects.overview",
+      "cmd-shift-n": "projects.scratch",
+      "cmd-shift-o": "projects.coordinator"
     }
   },
   "linux": {
@@ -14,7 +16,9 @@
       "ctrl-alt-n": "projects.new-task",
       "ctrl-alt-j": "projects.next-needs-you",
       "ctrl-alt-y": "projects.today",
-      "ctrl-alt-s": "projects.scratch"
+      "ctrl-alt-u": "projects.overview",
+      "ctrl-alt-s": "projects.scratch",
+      "ctrl-alt-o": "projects.coordinator"
     }
   }
 }

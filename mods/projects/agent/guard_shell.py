@@ -9,7 +9,17 @@ import re
 import shlex
 
 SEPARATORS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
-WRAPPERS = {"env", "time", "nohup", "exec", "command", "builtin", "nice", "timeout", "xargs", "setsid"}
+WRAPPERS = {"env", "time", "nohup", "exec", "command", "builtin", "nice", "timeout", "xargs", "setsid", "sudo", "npx", "pnpx", "bunx"}
+# Wrapper options that take a value, so the value isn't read as the command.
+WRAPPER_VALUE_OPTIONS = {
+    "sudo": {"-u", "-g", "-U", "-C", "-h", "-p", "-r", "-t", "-T", "-D"},
+    "nice": {"-n"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "xargs": {"-n", "-I", "-P", "-L", "-s", "-d", "-E", "-a"},
+}
+# Wrappers whose first positional word is a value: timeout's duration.
+DURATION = re.compile(r"^\d+(\.\d+)?[smhd]?$")
+ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
 SHELLS = {"bash", "sh", "zsh", "dash"}
 SSH_OPTIONS_WITH_VALUE = set("bcDEeFIiJLlmOopQRSWw")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
@@ -61,6 +71,11 @@ def parse_shell(command):
     return [s for s in [*segments, current] if s], redirects
 
 
+def has_subshell(command):
+    """Whether the call opens a subshell, where a cd doesn't carry to what follows it."""
+    return "(" in shell_tokens(strip_heredocs(command)) or "$(" in command or "`" in command
+
+
 def unwrap(words):
     """The command a segment really runs, without assignments and wrappers in front."""
     while words:
@@ -68,12 +83,41 @@ def unwrap(words):
         if "=" in words[0] and not words[0].startswith("-"):
             words = words[1:]
         elif head in WRAPPERS:
-            words = [w for w in words[1:]]
+            with_value = WRAPPER_VALUE_OPTIONS.get(head, set())
+            words = words[1:]
             while words and words[0].startswith("-"):
+                words = words[2:] if words[0] in with_value else words[1:]
+            if head == "timeout" and words and DURATION.match(words[0]):
                 words = words[1:]
         else:
             return words
     return words
+
+
+def assignments(command, depth=0):
+    """Every NAME=value the call sets, in front of a command, with env or with export, also in bash -c."""
+    found = []
+    for segment in parse_shell(command)[0]:
+        for word in segment:
+            match = ASSIGNMENT.match(word)
+            if match:
+                found.append((match.group(1), match.group(2)))
+            elif word not in ("env", "export"):
+                break
+        words = unwrap(segment)
+        if depth < 3 and words and os.path.basename(words[0]) in SHELLS and "-c" in words[1:-1]:
+            found.extend(assignments(words[words.index("-c") + 1], depth + 1))
+    return found
+
+
+def option_values(words, options):
+    """(option, value) for each option given with its value, as `-o v` or `--option=v`."""
+    found = []
+    for index, word in enumerate(words):
+        if word in options and index + 1 < len(words):
+            found.append((word, words[index + 1]))
+        found += [(o, word.split("=", 1)[1]) for o in options if o.startswith("--") and word.startswith(o + "=")]
+    return found
 
 
 def ssh_remote(words):
@@ -107,6 +151,16 @@ def commands(command, depth=0):
     return found
 
 
+def remote_commands(command):
+    """The commands a call runs on another machine, over ssh."""
+    found = []
+    for words in commands(command):
+        remote = ssh_remote(words) if os.path.basename(words[0]) == "ssh" else None
+        if remote:
+            found.extend(commands(remote))
+    return found
+
+
 def subcommand(words, skip_with_value=("-C", "-c")):
     """First non-option argument, skipping options that take a value (git -C dir, -c k=v)."""
     index = 1
@@ -119,3 +173,29 @@ def subcommand(words, skip_with_value=("-C", "-c")):
         else:
             return word, words[index + 1:]
     return None, []
+
+
+FILE_COMMANDS = {"rm", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "truncate", "install", "rsync", "sed", "perl"}
+TARGET_IS_LAST = {"mv", "cp", "ln", "install", "rsync"}
+HARMLESS_TARGETS = {"/dev/null", "/dev/stderr", "/dev/stdout"}
+
+
+def file_targets(words):
+    name = os.path.basename(words[0])
+    if name not in FILE_COMMANDS:
+        return []
+    if name in ("sed", "perl") and not any(a.startswith("-i") for a in words[1:]):
+        return []
+    args = [a for a in words[1:] if not a.startswith("-")]
+    if name in ("sed", "perl"):
+        return args[-1:]
+    return args[-1:] if name in TARGET_IS_LAST else args
+
+
+def written_files(command, runs):
+    """The files a call writes: its redirections and the targets of file commands."""
+    _, redirects = parse_shell(command)
+    targets = [t for t in redirects if t not in HARMLESS_TARGETS]
+    for words in runs:
+        targets.extend(file_targets(words))
+    return targets

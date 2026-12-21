@@ -43,21 +43,21 @@ admin console, turn on MagicDNS and HTTPS certificates (DNS page), and set the S
 On your machine, add the box to the config:
 
 ```json
-"pi": { "ssh": "you@pi", "host": "pi.your-tailnet.ts.net", "dir": "herdr-pi" }
+"hub": { "machine": "pi", "ssh": "you@pi", "host": "pi.your-tailnet.ts.net", "dir": "herdr-hub" }
 ```
 
 `host` is the box's MagicDNS name (`tailscale status` lists it). Then:
 
 ```sh
-cd ~/git/herdr-corral && scripts/deploy-pi --board-only --set-board
+cd ~/git/herdr-coven && scripts/deploy-hub --board-only --set-board
 ```
 
-It starts `herdr-db` and `herdr-sql` in `~/herdr-pi` on the box, generates the database
+It starts `herdr-db` and `herdr-sql` in `~/herdr-hub` on the box, generates the database
 passwords, publishes the gateway (`:8097`) and Postgres (`:5440`) on the tailnet only with
 `tailscale serve`, and writes the `board` block into this machine's config. It reads the
 password over SSH and never prints it.
 
-Later, [docs/pi.md](pi.md) adds phone alerts, the web page, backups and a standby on the
+Later, [docs/hub.md](hub.md) adds phone alerts, the web page, backups and a standby on the
 same box.
 
 ## 2. Neon
@@ -99,7 +99,7 @@ Put it in `board.url` (any `host` for now), then run the gateway on an always-on
 with Docker:
 
 ```sh
-cd ~/git/herdr-corral && scripts/deploy-gateway
+cd ~/git/herdr-coven && scripts/deploy-gateway
 ```
 
 It writes `board.host` for you.

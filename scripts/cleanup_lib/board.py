@@ -1,9 +1,11 @@
 import json
 import os
+import sys
 import urllib.request
 from pathlib import Path
 
-from herdr_config import sql_endpoint
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bin"))
+from herdr_config import sql_endpoint  # noqa: E402
 
 BOARD_CONFIG = Path(os.environ.get("HERDR_BOARD_CONFIG", Path.home() / ".config/herdr-board/config.json"))
 
@@ -12,7 +14,7 @@ def query(sql: str, params: list[str | None]) -> list[dict]:
     config = json.loads(BOARD_CONFIG.read_text())
     board = config["board"]
     request = urllib.request.Request(
-        sql_endpoint(board['host']),
+        sql_endpoint(board["host"]),
         data=json.dumps({"query": sql, "params": params}).encode(),
         headers={"Content-Type": "application/json", "Neon-Connection-String": board["url"]},
         method="POST",

@@ -3,6 +3,8 @@ import { v_flex } from "gpui-base";
 import { props } from "herdr";
 import { close } from "./controls.js";
 import * as taskDialog from "./dialog-task.js";
+import * as goalDialog from "./dialog-goal.js";
+import * as sendBackDialog from "./dialog-send-back.js";
 import * as projectDialog from "./dialog-project.js";
 import * as runDialog from "./dialog-run.js";
 import * as menus from "./menus.js";
@@ -13,6 +15,8 @@ import { pickPopup } from "./dialog-pick.js";
 
 const VIEWS = {
   task: taskDialog,
+  goal: goalDialog,
+  "send-back": sendBackDialog,
   project: projectDialog,
   run: runDialog,
   start: menus.start,

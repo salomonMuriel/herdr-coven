@@ -3,8 +3,8 @@
 # host.docker.internal as its host.
 services:
   herdr-gateway:
-    build: ../pi
-    image: herdr-pi:local
+    build: ../hub
+    image: herdr-hub:local
     container_name: herdr-gateway
     restart: unless-stopped
     mem_limit: 128m
@@ -15,7 +15,7 @@ services:
       - host.docker.internal:host-gateway
     ports:
       - "127.0.0.1:${HERDR_GATEWAY_PORT:-8097}:8097"
-    command: ["python", "-m", "herdr_pi.sql_gateway"]
+    command: ["python", "-m", "herdr_hub.sql_gateway"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8097/health', timeout=4)"]
       interval: 60s

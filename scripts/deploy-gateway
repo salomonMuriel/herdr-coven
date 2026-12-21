@@ -6,7 +6,7 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-config="$repo/scripts/herdr_config.py"
+config="$repo/bin/herdr_config.py"
 board_config="${HERDR_BOARD_CONFIG:-$HOME/.config/herdr-board/config.json}"
 dest="${HERDR_GATEWAY_DIR:-$HOME/herdr-gateway}"
 port="${HERDR_GATEWAY_PORT:-8097}"
@@ -17,9 +17,9 @@ url="$(python3 "$config" get board.url)"
 
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-git -C "$repo" archive HEAD pi gateway | tar -x -C "$build"
+git -C "$repo" archive HEAD hub gateway | tar -x -C "$build"
 mkdir -p "$dest"
-rsync -a --delete "$build/pi/" "$dest/pi/"
+rsync -a --delete "$build/hub/" "$dest/hub/"
 rsync -a --delete --exclude .env "$build/gateway/" "$dest/gateway/"
 # Single quotes keep compose from expanding a $ in the password.
 (umask 077 && printf "HERDR_DATABASE_URL='%s'\n" "$url" > "$dest/gateway/.env")

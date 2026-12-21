@@ -1,28 +1,34 @@
 #!/usr/bin/env python3
 """PreToolUse hook for agents a Herdr run starts unattended.
 
-It answers every permission question itself: safe calls are allowed so the agent never
-waits on a prompt, and the few dangerous ones are refused with a reason so the agent
-takes another route. Questions to the person are refused too: the agent decides and
-notes it. In plan mode the plan's approval and the edits are left to Claude Code. On any error it stays silent, so Claude Code's normal checks apply.
+It answers every permission question itself: calls are allowed so the agent never waits on
+a prompt, and only what is irreversible or reaches production or shared state is refused,
+with a reason, so the agent takes another route. Questions to the person are refused too: the
+agent decides and notes it. In plan mode the plan's approval and the edits are left to Claude
+Code. On any error it stays silent, so Claude Code's normal checks apply.
 
 Rules look only at what a command runs (guard_shell.commands), so mentioning a deploy in
 a note, a commit message or a file the agent edits is never refused.
 
-With --coordinator it guards a project's coordinator, which never writes code: on top of
-the same rules it refuses edits outside temp folders, git commands that change a repo,
-installs and writes to the board's tables, and sends questions to hb ask.
+With --coordinator it guards a project's coordinator: the same refusals, except that it may run
+the repo's deploy scripts and stop its own project's task sessions (guard_sessions), plus board
+SQL (coordinator_guard).
 """
 import json
 import os
 import re
 import sys
 
-from guard_shell import commands, parse_shell, subcommand
+from coordinator_guard import ASK, check_coordinator_bash
+from guard_docker import check_docker
+from guard_folders import command_targets, possible_folders
+from guard_neon import check_drizzle, check_neon, is_neon
+from guard_paths import HOME, inside, resolve
+from guard_sessions import check_stop
+from guard_shell import assignments, commands, option_values, remote_commands, subcommand, written_files
 
-HOME = os.path.expanduser("~")
 PROTECTED = [os.path.join(HOME, p) for p in (".config/herdr-app", ".config/herdr-board", ".config/gh", ".claude", ".ssh")]
-TEMP_ROOTS = ["/tmp", "/private/tmp", "/var/folders", os.environ.get("TMPDIR", "/tmp")]
+WORKTREES = os.sep + os.path.join(".claude", "worktrees") + os.sep
 
 DECIDE = ("This is an unattended run and nobody can answer. Make the reasonable call yourself, "
           "record it with hb note, and list your assumptions in the hb done summary. Use hb ask "
@@ -30,210 +36,170 @@ DECIDE = ("This is an unattended run and nobody can answer. Make the reasonable 
           "whatever else you can.")
 DEPLOY = ("Running a deploy waits for the person's review; editing or testing deploy code is fine. "
           "Merge to main and finish with hb done.")
-COORDINATOR_ASK = ("Pass questions on with hb ask \"<question>\" and stop; the person's answer comes back "
-                   "to you as a message.")
+PRODUCTION_DEPLOY = "Production deploys wait for the person's review."
+NOTHING_RAN = "None of this command ran; run the allowed parts on their own."
 # A run started in plan mode leaves these to Claude Code: the person approves the plan, and
 # until then its plan-mode rules allow writing only the plan file.
 PLAN_MODE_OWN = {"ExitPlanMode", "Edit", "Write", "MultiEdit", "NotebookEdit"}
-NO_CODE = "The coordinator never changes code. Add a task with hb add and start an agent on it with hb start."
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 
-DEPLOY_TOOLS = {"vercel": {"deploy", "--prod"}, "netlify": {"deploy"}, "flyctl": {"deploy"}, "fly": {"deploy"}, "railway": {"up"}}
-DOCKER_SERVICE = {"up", "down", "rm", "restart", "stop", "kill"}
+DEPLOY_SCRIPTS = {"deploy", "deploy-hub", "deploy-standby", "deploy-gateway", "move-checkout", "migrate", "board-failover"}
+# migrate applies schema files to the live board; a coordinator runs it with a deploy it was told to make.
+COORDINATOR_DEPLOYS = {"deploy", "deploy-hub", "migrate"}
+MAIN_CHECKOUT_GIT = {"checkout", "switch", "reset", "clean", "stash", "rebase"}
 DESTRUCTIVE_SQL = re.compile(r"\b(drop\s+(table|database|schema)|truncate\s+table)\b", re.IGNORECASE)
-SQL_WRITE = re.compile(r"\b(insert\s+into|update\s+\w+\s+set|delete\s+from|alter\s+table|create\s+table)\b", re.IGNORECASE)
 SQL_TOOLS = {"psql", "neonctl", "sqlite3"}
-FILE_COMMANDS = {"rm", "mv", "cp", "tee", "touch", "mkdir", "ln", "chmod", "truncate", "install", "rsync", "sed", "perl"}
-TARGET_IS_LAST = {"mv", "cp", "ln", "install", "rsync"}
-HARMLESS_TARGETS = {"/dev/null", "/dev/stderr", "/dev/stdout"}
-COORDINATOR_GIT = {"commit", "push", "merge", "rebase", "reset", "checkout", "switch", "stash", "cherry-pick", "revert",
-                   "am", "apply", "tag", "worktree", "restore", "rm", "mv", "add", "pull"}
-INSTALLS = {"pnpm": {"i", "install", "add", "remove", "update"}, "npm": {"i", "install", "add", "remove", "update"},
-            "yarn": {"install", "add", "remove"}, "bun": {"i", "install", "add", "remove"}, "pip": {"install"},
-            "pip3": {"install"}, "uv": {"add", "sync", "pip", "lock"}}
-
-
-def inside(path, root):
-    path, root = os.path.realpath(path), os.path.realpath(root)
-    return path == root or path.startswith(root + os.sep)
-
-
-def in_temp(path):
-    return any(inside(path, t) for t in TEMP_ROOTS if t)
-
-
-def allowed_place(path, cwd):
-    return inside(path, cwd) or in_temp(path)
-
-
-def resolve(token, cwd):
-    return os.path.normpath(os.path.join(cwd, os.path.expanduser(token)))
+GLOB = re.compile(r"[*?\[]")
 
 
 def main_checkout(cwd):
-    marker = os.sep + os.path.join(".claude", "worktrees") + os.sep
-    return cwd.split(marker)[0] if marker in cwd + os.sep else None
+    return cwd.split(WORKTREES)[0] if WORKTREES in cwd + os.sep else None
 
 
-def runs_drizzle_change(words):
-    tool = next((i for i, w in enumerate(words) if os.path.basename(w) == "drizzle-kit"), None)
-    return tool is not None and any(w in ("push", "migrate") for w in words[tool + 1:tool + 2])
+def in_worktree(path):
+    return WORKTREES in path + os.sep or os.sep + os.path.join(".herdr", "worktrees") + os.sep in path + os.sep
 
 
-def check_git(words, cwd):
+def shared_config(path):
+    return any(inside(path, root) for root in PROTECTED)
+
+
+def targets_production(words):
+    flags = words[1:]
+    named = any(w in ("--prod", "--production") or w.startswith(("--prod=", "--target=prod")) for w in flags)
+    return named or any(w == "--target" and nxt.startswith("prod") for w, nxt in zip(flags, flags[1:]))
+
+
+def deploy_reason(words, coordinator):
+    name = os.path.basename(words[0])
     sub, rest = subcommand(words)
-    if sub == "push" and any(w in ("--force", "-f", "--force-with-lease") or w.startswith("--force") or w.startswith("+") for w in rest):
-        return "Force-pushing can destroy other work. Rebase and push normally."
-    if sub == "branch" and "-D" in rest:
-        return "Deleting unmerged branches is the person's call."
-    checkout = main_checkout(cwd)
-    target = words[words.index("-C") + 1] if "-C" in words[:-1] else None
-    if checkout and target and inside(resolve(target, cwd), checkout) and not inside(resolve(target, cwd), cwd) \
-            and sub in ("checkout", "switch", "reset", "clean", "stash", "rebase"):
-        return "The main checkout belongs to the person; work only in your worktree."
-    if not checkout and ((sub == "reset" and "--hard" in rest) or (sub == "clean" and any(w.startswith("-") and "f" in w for w in rest))):
-        return "Hard resets and cleans only inside your own task worktree."
+    if name in DEPLOY_SCRIPTS:
+        return None if coordinator and name in COORDINATOR_DEPLOYS else DEPLOY
+    if name == "vercel" and (sub in ("promote", "rollback") or targets_production(words)):
+        return PRODUCTION_DEPLOY
+    if name == "netlify" and sub == "deploy" and any(w == "-p" or w.startswith("--prod") for w in rest):
+        return PRODUCTION_DEPLOY
+    if (name in ("fly", "flyctl") and sub == "deploy") or (name == "railway" and sub == "up"):
+        return PRODUCTION_DEPLOY
     return None
 
 
-def check_command(words, cwd):
-    name = os.path.basename(words[0])
+def git_targets(words, places, call):
+    """The folders a git call changes: where it runs, -C, and --git-dir/--work-tree or GIT_DIR/GIT_WORK_TREE."""
+    named = [value for _, value in option_values(words, ("--git-dir", "--work-tree"))]
+    named += [value for key, value in call["assignments"] if key in ("GIT_DIR", "GIT_WORK_TREE")]
+    targets = command_targets(words, places)
+    return targets + [resolve(value, place) for value in named for place in places]
+
+
+def check_git(words, places, call):
     sub, rest = subcommand(words)
-    if name in ("deploy", "deploy-pi") or words[0].endswith("scripts/deploy"):
-        return DEPLOY
-    if name in DEPLOY_TOOLS and any(w in DEPLOY_TOOLS[name] for w in words[1:]):
-        return "Production deploys wait for the person's review."
-    if (name == "docker" and sub == "compose" and any(w in DOCKER_SERVICE for w in rest)) or \
-            (name == "docker" and sub in ("rm", "stop", "kill", "restart")) or \
-            (name == "docker-compose" and sub in DOCKER_SERVICE):
-        return "Starting or stopping services is a deploy and waits for the person."
-    if name == "git":
-        return check_git(words, cwd)
-    if name == "neonctl" and any(w in ("delete", "rm") for w in words[1:]):
-        return "Deleting Neon resources is the person's call."
-    if runs_drizzle_change(words):
-        return "Schema changes against a shared database wait for the person; use a Neon branch and note it."
-    if name in SQL_TOOLS and DESTRUCTIVE_SQL.search(" ".join(words[1:])):
-        return "Destructive SQL waits for the person."
-    if name == "sudo":
-        return "No sudo in unattended runs."
-    if (name == "hc" and sub in ("kill", "interrupt")) or \
-            (name == "herdr-app" and sub == "do" and rest[:1] and rest[0] in ("tab.close", "space.close", "terminal.kill")):
-        return "Other sessions belong to other tasks; don't stop them."
-    return check_rm(words, cwd)
+    if sub == "push" and any(w in ("-f", "--force") or w.startswith("--force") or w.startswith("+") for w in rest):
+        return "Force-pushing can destroy other work. Rebase and push normally."
+    cwd = call["cwd"]
+    targets = git_targets(words, places, call)
+    checkout = main_checkout(cwd)
+    if checkout and sub in MAIN_CHECKOUT_GIT and any(inside(t, checkout) and not inside(t, cwd) for t in targets):
+        return "The main checkout belongs to the person; work only in your worktree."
+    hard = (sub == "reset" and "--hard" in rest) or (sub == "clean" and any(w.startswith("-") and "f" in w for w in rest))
+    if hard and any(not in_worktree(t) for t in targets):
+        return "Hard resets and cleans only inside a task worktree; a checkout's uncommitted work would be lost."
+    return None
 
 
-def check_rm(words, cwd):
+def deleted_folder(target):
+    """The folder a recursive delete may reach: the target, or a glob's folder. None when it can't be told."""
+    expanded = os.path.expandvars(target)
+    if "$" in expanded:
+        return None
+    if GLOB.search(expanded):
+        return os.path.dirname(expanded.split("*")[0].split("?")[0].split("[")[0]) or "."
+    return expanded
+
+
+def check_rm(words, places, cwd):
     if os.path.basename(words[0]) != "rm" or not any(a.startswith("-") and "r" in a.lower() for a in words[1:]):
         return None
+    keep = [HOME, *PROTECTED, main_checkout(cwd)]
     for target in (a for a in words[1:] if not a.startswith("-")):
-        if not allowed_place(resolve(target, cwd), cwd):
-            return f"Recursive delete outside your worktree ({target}) isn't allowed unattended."
+        folder = deleted_folder(target)
+        if folder is None:
+            return f"Name the folder to delete recursively literally ({target}); it could reach your home or the main checkout."
+        for full in (resolve(folder, place) for place in places):
+            if shared_config(full) or any(k and inside(k, full) for k in keep):
+                return f"Recursive delete of {target} would take shared config, your home or the main checkout with it."
     return None
 
 
-def file_targets(words):
+def check_command(words, places, call):
     name = os.path.basename(words[0])
-    if name not in FILE_COMMANDS:
-        return []
-    if name in ("sed", "perl") and not any(a.startswith("-i") for a in words[1:]):
-        return []
-    args = [a for a in words[1:] if not a.startswith("-")]
-    if name in ("sed", "perl"):
-        return args[-1:]
-    return args[-1:] if name in TARGET_IS_LAST else args
-
-
-def written_files(command, runs):
-    _, redirects = parse_shell(command)
-    targets = [t for t in redirects if t not in HARMLESS_TARGETS]
-    for words in runs:
-        targets.extend(file_targets(words))
-    return targets
-
-
-def pipes_download_to_shell(command):
-    return re.search(r"(^|[;&|(]\s*)(curl|wget)\b[^;&|\n]*\|\s*(sudo\s+)?(ba|z)?sh\b", command) is not None
-
-
-def check_bash(command, cwd):
-    runs = commands(command)
-    for words in runs:
-        reason = check_command(words, cwd)
+    sub, rest = subcommand(words)
+    reason = deploy_reason(words, call["coordinator"])
+    if reason:
+        return reason
+    if name == "git":
+        return check_git(words, places, call)
+    if is_neon(words):
+        reason = check_neon(words, places[0])
         if reason:
             return reason
-    if pipes_download_to_shell(command):
-        return "Piping downloads into a shell isn't allowed unattended."
+    reason = check_drizzle(words, call, command_targets(words, places))
+    if reason:
+        return reason
+    if name in SQL_TOOLS and DESTRUCTIVE_SQL.search(" ".join(words[1:])):
+        return "Destructive SQL waits for the person."
+    return check_stop(name, sub, rest, call["coordinator"]) or check_rm(words, places, call["cwd"])
+
+
+def check_writes(command, runs, folders):
+    every_folder = list(dict.fromkeys(f for places in folders for f in places))
     for target in written_files(command, runs):
-        full = resolve(target, cwd)
-        if any(inside(full, root) for root in PROTECTED):
+        if any(shared_config(resolve(target, folder)) for folder in every_folder):
             return f"{target} is shared by every session; don't change it from a task."
     return None
 
 
-def check_coordinator_command(words):
-    name = os.path.basename(words[0])
-    sub, rest = subcommand(words)
-    if name == "git" and sub in COORDINATOR_GIT:
-        return NO_CODE
-    if name in INSTALLS and sub in INSTALLS[name]:
-        return NO_CODE
-    if (name in SQL_TOOLS or name in ("curl", "python3", "python", "node")) and SQL_WRITE.search(" ".join(words[1:])):
-        return "Change the board with hb (add, start, note), not SQL."
-    if name == "gh" and ((sub == "pr" and rest[:1] and rest[0] in ("merge", "close", "review", "create")) or
-                         (sub == "issue" and rest[:1] and rest[0] in ("close", "delete", "edit"))):
-        return "Merging, closing and reviewing are the person's calls."
-    return None
-
-
-def check_coordinator_bash(command, cwd):
+def check_bash(command, cwd, coordinator=False):
     runs = commands(command)
-    for words in runs:
-        reason = check_coordinator_command(words)
+    folders = possible_folders(command, runs, cwd)
+    call = {"cwd": cwd, "coordinator": coordinator, "assignments": assignments(command), "runs": runs,
+            "remote": remote_commands(command)}
+    for words, places in zip(runs, folders):
+        reason = check_command(words, places, call)
         if reason:
             return reason
-    for target in written_files(command, runs):
-        if not in_temp(resolve(target, cwd)):
-            return f"{NO_CODE} Scratch files go in /tmp ({target} is outside it)."
-    return None
+    return check_docker(command, runs, folders, call["assignments"], cwd) or check_writes(command, runs, folders)
 
 
 def check_write(path, cwd):
-    if not path or allowed_place(resolve(path, cwd), cwd):
-        return None
-    return f"Write only inside your task worktree ({cwd}); {path} is outside it."
+    if path and shared_config(resolve(path, cwd)):
+        return f"{path} is shared by every session; don't change it from a task."
+    return None
 
 
-def decide_coordinator(tool, data, cwd):
-    if tool == "AskUserQuestion":
-        return "deny", COORDINATOR_ASK
-    if tool == "Bash":
-        command = data.get("command", "")
-        reason = check_bash(command, cwd) or check_coordinator_bash(command, cwd)
-    elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        path = data.get("file_path") or data.get("notebook_path")
-        reason = None if path and in_temp(resolve(path, cwd)) else NO_CODE
-    else:
-        reason = None
-    return ("deny", reason) if reason else ("allow", "Coordinator: allowed by the run guard.")
+def bash_reason(command, cwd, coordinator):
+    reason = check_bash(command, cwd, coordinator) or (check_coordinator_bash(command) if coordinator else None)
+    if reason and len(commands(command)) > 1:
+        return f"{reason} {NOTHING_RAN}"
+    return reason
 
 
 def decide(event, coordinator=False):
     tool = event.get("tool_name", "")
     data = event.get("tool_input", {}) or {}
     cwd = event.get("cwd") or os.getcwd()
-    if coordinator:
-        return decide_coordinator(tool, data, cwd)
-    if event.get("permission_mode") == "plan" and tool in PLAN_MODE_OWN:
+    if not coordinator and event.get("permission_mode") == "plan" and tool in PLAN_MODE_OWN:
         return None
     if tool == "AskUserQuestion":
-        return "deny", DECIDE
+        return "deny", ASK if coordinator else DECIDE
     if tool == "Bash":
-        reason = check_bash(data.get("command", ""), cwd)
-    elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        reason = bash_reason(data.get("command", ""), cwd, coordinator)
+    elif tool in EDIT_TOOLS:
         reason = check_write(data.get("file_path") or data.get("notebook_path"), cwd)
     else:
         reason = None
-    return ("deny", reason) if reason else ("allow", "Unattended run: allowed by the run guard.")
+    allowed = "Coordinator: allowed by the run guard." if coordinator else "Unattended run: allowed by the run guard."
+    return ("deny", reason) if reason else ("allow", allowed)
 
 
 def main():

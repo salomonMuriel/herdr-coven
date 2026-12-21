@@ -9,7 +9,5 @@ mods/projects/VERSION
 __pycache__/
 .venv/
 .pytest_cache/
-pi/config.toml
-config.json
-*.toml.local
-data/
+hub/config.toml
+hub/.env

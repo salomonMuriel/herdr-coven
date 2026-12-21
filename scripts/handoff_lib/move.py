@@ -21,6 +21,7 @@ class Plan:
     link: board.Link | None
     full: bool
     homes: dict[str, str]
+    focus: bool = True
     place: tree.Place | None = None
     target_main: str = ""
     target_root: str = ""
@@ -38,7 +39,7 @@ class Plan:
         return self.homes[self.target]
 
 
-def plan(address: str, target: str, summary_only: bool, repo: str | None) -> Plan:
+def plan(address: str, target: str, summary_only: bool, repo: str | None, focus: bool) -> Plan:
     source = terminal.load(address)
     if source.machine == target:
         raise HandoffError(f"{address} already runs on {target}")
@@ -49,7 +50,7 @@ def plan(address: str, target: str, summary_only: bool, repo: str | None) -> Pla
     if not full and not link:
         raise HandoffError("only Claude Code sessions move with their conversation; others need a task for the summary handoff")
     moving = Plan(source=source, target=target, link=link, full=full,
-                  homes={source.machine: home(source.machine), target: home(target)})
+                  homes={source.machine: home(source.machine), target: home(target)}, focus=focus)
     moving.target_main = repo or ""
     return moving
 
@@ -152,7 +153,7 @@ def tab_title(moving: Plan) -> str:
 def start(moving: Plan) -> str:
     say(f"Starting it on {moving.target} in {moving.target_cwd}")
     return window.open_tab(moving.target, moving.target_main, moving.target_cwd, tab_title(moving),
-                           target_argv(moving), first_message(moving))
+                           target_argv(moving), first_message(moving), moving.focus)
 
 
 def roll_back(moving: Plan) -> None:
@@ -167,7 +168,8 @@ def roll_back(moving: Plan) -> None:
     say(f"Resuming the conversation on {moving.source.machine} again")
     flags, _ = terminal.split_argv(moving.source.argv)
     tab = window.open_tab(moving.source.machine, moving.place.main, moving.talk.cwd, tab_title(moving),
-                          [*flags, "--resume", moving.talk.session_id], messages.stayed(moving.source.machine, moving.target))
+                          [*flags, "--resume", moving.talk.session_id], messages.stayed(moving.source.machine, moving.target),
+                          moving.focus)
     if moving.link:
         board.relink(moving.link, tab, moving.source.machine)
     window.close_tab(moving.source.window_tab)
@@ -194,8 +196,9 @@ def finish(moving: Plan, new_tab: str, keep_source: bool) -> list[str]:
     return outcomes
 
 
-def move(address: str, target: str, summary_only: bool = False, keep_source: bool = False, repo: str | None = None) -> None:
-    moving = plan(address, target, summary_only, repo)
+def move(address: str, target: str, summary_only: bool = False, keep_source: bool = False, repo: str | None = None,
+         focus: bool = True) -> None:
+    moving = plan(address, target, summary_only, repo, focus)
     settle(moving)
     locate(moving)
     stop(moving)

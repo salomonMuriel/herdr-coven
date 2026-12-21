@@ -1,4 +1,4 @@
-// The board's HTTP SQL endpoint (Neon's protocol: Neon itself, or herdr-sql on the Pi): one query,
+// The board's HTTP SQL endpoint (Neon's protocol, served by herdr-sql on the hub): one query,
 // or several in one transaction.
 import { readTextFile, home, exec, shared, setShared } from "herdr";
 
@@ -7,20 +7,28 @@ const CONFIG_PATH = () => `${home()}/.config/herdr-board/config.json`;
 
 let configPromise = null;
 
-// board.host is a bare host (https) or a full base URL like http://127.0.0.1:8097.
-const sqlEndpoint = (host) => `${host.includes("://") ? host.replace(/\/+$/, "") : `https://${host}`}/sql`;
-
 export function loadConfig() {
   configPromise ??= (async () => {
     const text = await readTextFile(CONFIG_PATH());
     if (!text) throw new Error(`Board config missing at ${CONFIG_PATH()}`);
     const config = JSON.parse(text);
     const host = (await exec("hostname", [])).stdout.trim();
-    config.self = config.machines?.[host] ?? config.machines?.[host.split(".")[0]] ?? host.split(".")[0];
+    config.self = machineForHost(host, config.machines ?? {});
     return config;
   })();
   configPromise.catch(() => { configPromise = null; });
   return configPromise;
+}
+
+// board.host is a bare host (https) or a base URL like http://127.0.0.1:8097.
+export const sqlEndpoint = (host) => `${host.includes("://") ? host.replace(/\/+$/, "") : `https://${host}`}/sql`;
+
+// Exact hostname first, then by its first label with case ignored, as scripts/herdr_config.py does.
+export function machineForHost(host, names) {
+  if (names[host]) return names[host];
+  const short = host.split(".")[0].toLowerCase();
+  const match = Object.entries(names).find(([key]) => key.split(".")[0].toLowerCase() === short);
+  return match ? match[1] : host.split(".")[0];
 }
 
 async function post(body, headers = {}) {

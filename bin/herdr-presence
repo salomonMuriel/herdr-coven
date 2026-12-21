@@ -4,7 +4,7 @@
   {"window": "active" | "inactive" | "closed", "idle_seconds": 12.5 | null}
 
 The projects mod writes the window file every 30 s while the window is open, so an older
-file means the window is closed. herdr-pi asks each machine over ssh before a phone alert.
+file means the window is closed. herdr-hub asks each machine over ssh before a phone alert.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-WINDOW_FILE = Path.home() / ".cache/herdr-corral/window.json"
+WINDOW_FILE = Path.home() / ".cache/herdr-coven/window.json"
 WINDOW_STALE_SECONDS = 90
 
 

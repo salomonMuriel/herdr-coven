@@ -22,7 +22,7 @@ function setRuns(runs) {
   setShared("projects.db", { ...data(), runs });
 }
 
-// A run's review mode (free, code, every or both) is written onto its To do tasks, so hb done
+// A run's review mode (free or every) is written onto its To do tasks, so hb done
 // and the first message follow it; a waiver in the task's own notes still turns off the
 // person's review.
 async function createRun({ projectId, rootTaskId = null, taskIds, machine, agent, reviewMode = null, permissionMode = null }) {
@@ -31,8 +31,8 @@ async function createRun({ projectId, rootTaskId = null, taskIds, machine, agent
   const queries = [["insert into runs (id, project_id, root_task_id, task_ids, machine, agent, review_mode, permission_mode) values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8)",
     [run.id, projectId, rootTaskId, taskIds, machine, agent, reviewMode, permissionMode]]];
   if (reviewMode) queries.push([`update tasks set needs_review = case when review_waived then needs_review else $2::boolean end,
-    code_review = $3::boolean, updated_at = now() where $1::jsonb ? id and status = 'todo'`,
-  [taskIds, reviewMode === "every" || reviewMode === "both", reviewMode === "code" || reviewMode === "both"]]);
+    updated_at = now() where $1::jsonb ? id and status = 'todo'`,
+  [taskIds, reviewMode === "every"]]);
   try {
     await transaction(queries, "person");
   } catch (error) {

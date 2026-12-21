@@ -1,4 +1,4 @@
-// The latest nightly cleanup the Pi ran: what it removed, what is left to review and how
+// The latest nightly cleanup the hub ran: what it removed, what is left to review and how
 // many branches each Neon project has. Read after each pull; a board without the table
 // just shows no cleanup line.
 import { shared, setShared } from "herdr";

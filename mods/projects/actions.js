@@ -7,6 +7,7 @@ import { ensureCheckout } from "./checkout.js";
 import { taskWorktree, worktreeNote, branchOf } from "./worktrees.js";
 import { chainNote } from "./chain.js";
 import { REPORTING_NOTE } from "./reporting.js";
+import { CHECKS_NOTE } from "./unattended.js";
 import { reviewNote } from "./review.js";
 import { TRUST_WAIT, isClaudeCode, repoTrusted } from "./trust.js";
 import { joinsAsOtherRepo, saveOtherRepo, reposNote } from "./task-repos.js";
@@ -24,9 +25,11 @@ function findNode(node, id) {
 
 export const boardShown = () => findNode(layout(), "view")?.active === "board";
 
-// The board block draws either a project's board or Today.
+// The board block draws a project's board, Today or the Overview.
 const BOARD_MODE = "projects.boardMode";
 export const todayMode = () => shared(BOARD_MODE) === "today";
+export const overviewMode = () => shared(BOARD_MODE) === "overview";
+export const projectMode = () => !todayMode() && !overviewMode();
 
 export function showBoard(projectId) {
   if (projectId) setShared("projects.board", projectId);
@@ -44,12 +47,31 @@ export function toggleToday() {
   else showToday();
 }
 
+export function showOverview() {
+  setShared(BOARD_MODE, "overview");
+  run("layout.select", { stack: "view", child: "board" });
+}
+
+// Opens the Overview scrolled to its first section, Waiting for you.
+const OVERVIEW_JUMP = "projects.overviewJump";
+export const overviewJump = () => shared(OVERVIEW_JUMP) ?? 0;
+
+export function showWaiting() {
+  setShared(OVERVIEW_JUMP, Date.now());
+  showOverview();
+}
+
+export function toggleOverview() {
+  if (boardShown() && overviewMode()) showWork();
+  else showOverview();
+}
+
 export function showWork() {
   run("layout.select", { stack: "view", child: "work" });
 }
 
 export function toggleBoard(projectId) {
-  if (boardShown() && !todayMode()) showWork();
+  if (boardShown() && projectMode()) showWork();
   else showBoard(projectId);
 }
 
@@ -89,16 +111,14 @@ export async function herdrDo(args) {
   throw new Error(payload?.error || result.stderr?.trim() || result.stdout?.trim() || `herdr-app exited with code ${result.code}`);
 }
 
-// A new agent on a task starts its code review over.
-const FRESH_CODE_REVIEW = { code_review_state: null, code_review_round: 0, code_review_open: null, code_review_findings: null };
-
+// A leftover queued code review would send the task to Review when its window next starts.
 function tieSession(task, sp, place, actor) {
   if (joinsAsOtherRepo(task, sp.id)) {
     saveOtherRepo(task.id, sp.id, { ...place, cleanup: null, cleanup_kind: null }, actor);
     if (task.status === "todo") update("tasks", task.id, { status: "doing" }, actor);
     return;
   }
-  update("tasks", task.id, { ...place, status: "doing", subproject_id: sp.id, ...FRESH_CODE_REVIEW }, actor);
+  update("tasks", task.id, { ...place, status: "doing", subproject_id: sp.id, code_review_state: null }, actor);
 }
 
 // Starts `agent` (a knownAgents() entry, or null for a shell) in a repo on a machine,
@@ -118,8 +138,9 @@ export async function launchSession({ subprojectId, machine, agent, task, stackO
   const where = worktree?.path ?? folder;
   const chain = task ? chainNote(task, stackOn && { branch: stackBranch, title: stackOn.title }) : "";
   const repos = task ? reposNote(joinsAsOtherRepo(task, sp.id) ? task : { ...task, subproject_id: sp.id }, sp.id) : "";
-  const firstMessage = task ? [task.title, task.notes ?? "", issueNote(task), worktreeNote(worktree), repos, chain, REPORTING_NOTE, reviewNote(task), note].filter(Boolean).join("\n\n") : null;
-  const shared = [...(agent ? ["--argv", JSON.stringify(agent.run)] : []), ...(firstMessage ? ["--task", firstMessage] : [])];
+  const firstMessage = task ? [task.title, task.notes ?? "", issueNote(task), worktreeNote(worktree), repos, chain, REPORTING_NOTE, reviewNote(task), CHECKS_NOTE, note].filter(Boolean).join("\n\n") : null;
+  // Herdr shows a new tab by default; a start nobody clicked stays behind what's on screen.
+  const shared = [...(agent ? ["--argv", JSON.stringify(agent.run)] : []), ...(firstMessage ? ["--task", firstMessage] : []), ...(focus ? [] : ["--focus", "false"])];
   const made = existing
     ? await herdrDo(["tab.new", "--space", existing.spaceId, "--folder", where, ...shared])
     : await herdrDo(["space.new", "--machine", machineArg(machine), "--folder", where, "--name", sp.name, ...shared]);

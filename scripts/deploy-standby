@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Build and start the board's standby on this Linux machine from origin/main's pi/ and standby/
-# folders. The first run copies the Pi's database with pg_basebackup. Optional: the board
+# Build and start the board's standby on this Linux machine from origin/main's hub/ and standby/
+# folders. The first run copies the hub's database with pg_basebackup. Optional: the board
 # works without one.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-config="$repo/scripts/herdr_config.py"
-pi="${HERDR_PI_SSH:-$(python3 "$config" get pi.ssh)}"
-primary="${HERDR_DB_PRIMARY:-$(python3 "$config" get pi.host)}"
-pi_dir="$(python3 "$config" get pi.dir herdr-pi)"
+config="$repo/bin/herdr_config.py"
+hub="${HERDR_HUB_SSH:-$(python3 "$config" get hub.ssh)}"
+primary="${HERDR_DB_PRIMARY:-$(python3 "$config" get hub.host)}"
+hub_dir="$(python3 "$config" get hub.dir herdr-hub)"
 dest="${HERDR_STANDBY_DIR:-$(python3 "$config" get standby.dir "$HOME/herdr-standby")}"
 dest="${dest/#\~/$HOME}"
 data="$dest/standby/data"
@@ -21,19 +21,19 @@ sha="$(git -C "$repo" rev-parse origin/main)"
 
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-git -C "$repo" archive origin/main pi standby | tar -x -C "$build"
-printf '%s %s %s\n' "${sha:0:7}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" > "$build/pi/VERSION"
+git -C "$repo" archive origin/main hub standby | tar -x -C "$build"
+printf '%s %s %s\n' "${sha:0:7}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" > "$build/hub/VERSION"
 
 mkdir -p "$dest"
-rsync -a --delete --exclude data/ "$build/pi/" "$dest/pi/"
+rsync -a --delete --exclude data/ "$build/hub/" "$dest/hub/"
 rsync -a --delete --exclude data/ "$build/standby/" "$dest/standby/"
 mkdir -p "$data/postgres"
 
-# Same passwords as the Pi, so clients keep their connection string when they fail over.
-if ssh "$pi" "cat ~/$pi_dir/data/db.env" > "$build/db.env" 2>/dev/null; then
+# Same passwords as the hub, so clients keep their connection string when they fail over.
+if ssh "$hub" "cat ~/$hub_dir/data/db.env" > "$build/db.env" 2>/dev/null; then
   (umask 077 && cp "$build/db.env" "$data/db.env")
 elif [[ ! -f "$data/db.env" ]]; then
-  echo "Couldn't read the Pi's data/db.env; run scripts/deploy-pi first." >&2
+  echo "Couldn't read the hub's data/db.env; run scripts/deploy-hub first." >&2
   exit 1
 fi
 set -a

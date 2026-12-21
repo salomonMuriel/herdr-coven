@@ -18,6 +18,8 @@ export const TOKENS = {
   status: { working: DRACULA.purple, blocked: DRACULA.pink, done: DRACULA.green, idle: DRACULA.comment },
   columns: { todo: DRACULA.cyan, doing: DRACULA.purple, review: DRACULA.orange, done: DRACULA.green },
   importance: { urgent: DRACULA.red, high: DRACULA.orange, normal: DRACULA.comment, low: DRACULA.line },
+  // One colour for every project's coordinator; the project's logo tells them apart.
+  coordinator: DRACULA.orange,
   raw: DRACULA,
 };
 

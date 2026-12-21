@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Run on the standby's machine when the Pi is gone: promotes the standby to the board and
+# Run on the standby's machine when the hub is gone: promotes the standby to the board and
 # points every machine at it. README.md, "Board database", has the way back.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-config="$repo/scripts/herdr_config.py"
+config="$repo/bin/herdr_config.py"
 self="$(python3 "$config" self)"
-pi_health="https://$(python3 "$config" get pi.host):8097/health"
+hub_health="https://$(python3 "$config" get hub.host):8097/health"
 new_host="${HERDR_FAILOVER_HOST:-$(python3 "$config" get standby.host):8097}"
 board_config="$HOME/.config/herdr-board/config.json"
 
-if [[ "${1:-}" != "--force" ]] && curl -fsS --max-time 5 "$pi_health" >/dev/null 2>&1; then
-  echo "The Pi's board still answers, so this would split it in two. --force to go ahead anyway." >&2
+if [[ "${1:-}" != "--force" ]] && curl -fsS --max-time 5 "$hub_health" >/dev/null 2>&1; then
+  echo "The hub's board still answers, so this would split it in two. --force to go ahead anyway." >&2
   exit 1
 fi
 

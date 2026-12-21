@@ -1,5 +1,5 @@
 // Agents that need the person: blocked on a prompt, or at their prompt after a turn. The
-// herdr.seen and herdr.snooze terminal labels leave one out, here and on the Pi's page.
+// herdr.seen and herdr.snooze terminal labels leave one out, here and on the web page.
 import { notify } from "herdr";
 import { selectSession } from "./actions.js";
 

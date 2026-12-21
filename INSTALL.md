@@ -1,12 +1,12 @@
-# Installing herdr-corral
+# Installing herdr-coven
 
-A coding agent can follow these steps to install herdr-corral for someone who already
+A coding agent can follow these steps to install herdr-coven for someone who already
 uses [Herdr](https://herdr.dev), on one machine or several. The shared board needs a Postgres
 database: the recommended setup is Postgres on a small always-on box on your tailnet, and
 Neon, Supabase or any other Postgres work too ([docs/database.md](docs/database.md)).
 
 It is safe on an existing Herdr setup. It adds a mod (`projects`), a layout
-(`projects-dracula`) and a theme, adds key bindings for that layout only, and adds two
+(`projects-dracula`) and a theme, adds key bindings for that layout only, and adds three
 Claude Code hooks next to any you already have. Your other layouts, mods and settings stay
 as they are, and `ctrl-alt-shift-escape` always goes back to Herdr's default layout.
 
@@ -36,7 +36,7 @@ as they are, and `ctrl-alt-shift-escape` always goes back to Herdr's default lay
 
    Whichever they pick, the board gets a database of its own, never one an app uses.
    [docs/database.md](docs/database.md) compares the options.
-4. How many agents may run at once on each machine? Default 4. A big desktop can take 8.
+4. How many agents may run at once on each machine? Default 2. A big desktop can take 4 to 8.
 5. Fork or clone? Clone upstream to use it as is; fork it first if they want to
    customize it (deploys only ship what is pushed to the clone's `origin/main`).
 
@@ -105,10 +105,10 @@ Then open the Herdr app once **(person)**, so it creates `~/.config/herdr-app`.
 
 ## 4. Clone the repo (each machine)
 
-The path must be exactly `~/git/herdr-corral`, because the mod runs scripts from there.
+The path must be exactly `~/git/herdr-coven`, because the mod runs scripts from there.
 
 ```sh
-git clone https://github.com/salomonMuriel/herdr-corral.git ~/git/herdr-corral
+git clone https://github.com/salomonMuriel/herdr-coven.git ~/git/herdr-coven
 # or the person's fork
 ```
 
@@ -119,7 +119,7 @@ that's where the sidebar looks for them.
 
 ```sh
 mkdir -p ~/.config/herdr-board
-cp ~/git/herdr-corral/examples/config.example.json ~/.config/herdr-board/config.json
+cp ~/git/herdr-coven/examples/config.example.json ~/.config/herdr-board/config.json
 chmod 600 ~/.config/herdr-board/config.json
 hostname    # run on each machine, for "machines"
 ```
@@ -128,7 +128,7 @@ Fill in everything but `board`, which step 6 fills. With two machines:
 
 ```json
 {
-  "machines": { "my-desktop": "desk", "Jo-MacBook-Air.local": "laptop" },
+  "machines": { "my-desktop": "desk", "jo-laptop.local": "laptop" },
   "labels": { "desk": "desk", "laptop": "mac" },
   "hosts": {
     "desk": { "ssh": "jo@desk", "platform": "linux", "slots": 8 },
@@ -146,12 +146,15 @@ With one machine, `machines` and `hosts` have one entry each (its `ssh` can be l
 | `labels` | how rows and cards show each machine (optional; defaults to the name) |
 | `hosts.<name>.ssh` | how the other machines reach it (step 2) |
 | `hosts.<name>.platform` | `linux` or `macos` (picks the key bindings) |
-| `hosts.<name>.slots` | tasks that may run there at once (default 4) |
+| `hosts.<name>.slots` | tasks that may run there at once (default 2) |
 | `board.host`, `board.url` | step 6 |
-| `pi` | the board's box, with option 1 of step 6 |
-| `cleanup.neon_projects` | Neon projects (names or ids) whose branches cleanup may delete; none when unset |
+| `hub` | the always-on box (`ssh`, `host`, `dir`), with option 1 of step 6; see [docs/hub.md](docs/hub.md) |
+| `standby` | a standby copy of the board (optional; docs/hub.md) |
+| `person` | your name as coordinators' shift notes write it (default `You`) |
+| `hq` | the coordinators' notes repo under your home (default `git/hq`; [docs/hq.md](docs/hq.md)) |
+| `publish.dir` | only for maintainers publishing coven (default `~/.cache/herdr-coven/public`) |
 
-Verify: `python3 ~/git/herdr-corral/scripts/herdr_config.py self` prints this machine's
+Verify: `python3 ~/git/herdr-coven/bin/herdr_config.py self` prints this machine's
 name, the same one used in `hosts`.
 
 ## 6. Set up the board's database (once)
@@ -159,8 +162,8 @@ name, the same one used in `hosts`.
 Follow the option the person picked in [docs/database.md](docs/database.md). Each one ends
 with `board.host` and `board.url` filled in on this machine:
 
-- Own box (recommended): set it up as described there, add the `pi` block, then
-  `scripts/deploy-pi --board-only --set-board`.
+- Own box (recommended): set it up as described there, add the `hub` block, then
+  `scripts/deploy-hub --board-only --set-board`.
 - Neon: create a project and paste its host and connection string.
 - Supabase or any other Postgres: paste its connection string into `board.url`, then
   `scripts/deploy-gateway` on an always-on machine with Docker.
@@ -186,24 +189,24 @@ hc machine ls                                         # each shows "connected"
 On `desk` that's `hc machine add jo@laptop --name laptop --install`; on `laptop`,
 `hc machine add jo@desk --name desk --install`.
 
-Check each machine: `cd ~/git/herdr-corral && scripts/doctor --before-deploy`. Everything
+Check each machine: `cd ~/git/herdr-coven && scripts/doctor --before-deploy`. Everything
 up to the board should pass.
 
 ## 8. Create the tables (once, any machine)
 
 ```sh
-cd ~/git/herdr-corral && scripts/migrate
+cd ~/git/herdr-coven && scripts/migrate
 ```
 
-On an empty database it applies `schema/0001_board.sql`, which creates the whole board,
-and records it in `schema_migrations`. Run it again after updates; it only applies files the
+On an empty database it applies `schema/board.sql`, which creates the whole board,
+and records every migration in `schema/` as applied in `schema_migrations`. Run it again after updates; it only applies files the
 board doesn't have yet. On Supabase, run `scripts/migrate --lock-down` instead, which also
 turns on row-level security on the board's tables (docs/database.md explains why).
 
 ## 9. Deploy (once, any machine)
 
 ```sh
-cd ~/git/herdr-corral && scripts/deploy
+cd ~/git/herdr-coven && scripts/deploy
 ```
 
 It copies the mod, layout, theme, key bindings and `hb` tools to every machine in `hosts`
@@ -215,7 +218,7 @@ Herdr window opens or comes forward. `scripts/deploy --local` deploys to this ma
 
 ```sh
 herdr-app do layout.switch --name projects-dracula
-cd ~/git/herdr-corral && scripts/doctor     # should end with "All good."
+cd ~/git/herdr-coven && scripts/doctor     # should end with "All good."
 ```
 
 Keys (Linux / macOS): `ctrl-alt-b` / `cmd-k` board, `ctrl-alt-y` / `cmd-y` Today,
@@ -240,15 +243,15 @@ was left behind, on every machine, and shows the result in the sidebar footer. A
 one machine's crontab (`crontab -e`):
 
 ```cron
-30 3 * * * $HOME/git/herdr-corral/scripts/nightly-cleanup >> $HOME/.cache/herdr-corral/nightly-cleanup.log 2>&1
+30 3 * * * $HOME/git/herdr-coven/scripts/nightly-cleanup >> $HOME/.cache/herdr-coven/nightly-cleanup.log 2>&1
 ```
 
-With the full Pi service ([docs/pi.md](docs/pi.md)) the box runs it instead.
+With the hub service ([docs/hub.md](docs/hub.md)) the box runs it instead.
 `scripts/cleanup` (a dry run) lists the same things by hand.
 
 ## More on the box
 
-With the board on their own box, [docs/pi.md](docs/pi.md) adds phone alerts, a web page to
+With the board on their own box, [docs/hub.md](docs/hub.md) adds phone alerts, a web page to
 answer agents from a phone, approvals for Claude Code's permission prompts, a nightly
 backup, an end-of-day digest and a standby copy of the board.
 
@@ -260,7 +263,7 @@ config to every machine, run step 7 on every machine, then `scripts/deploy` from
 ## Updating
 
 ```sh
-cd ~/git/herdr-corral && git pull --ff-only && scripts/migrate && scripts/deploy
+cd ~/git/herdr-coven && git pull --ff-only && scripts/migrate && scripts/deploy
 ```
 
 With a fork, merge upstream into its `main` and push first. Windows that were closed
@@ -270,8 +273,8 @@ catch up when they next open.
 
 Switch layouts (`ctrl-alt-shift-escape`), then remove `~/.config/herdr-app/mods/projects`,
 `~/.config/herdr-app/layouts/projects-dracula.json`,
-`~/.local/bin/{hb,hb_coordinator.py,herdr-ask,herdr-approve,herdr-presence}`, the
-`herdr-ask` and `herdr-approve` entries in `~/.claude/settings.json`, and
+`~/.local/bin/{hb,hb_*.py,herdr_config.py,herdr-ask,herdr-approve,herdr-presence,herdr-resume}`, the
+`herdr-ask`, `herdr-approve` and `herdr-resume` entries in `~/.claude/settings.json`, and
 `~/.config/herdr-board`. Drop the board's database where it lives.
 
 ## When something is off
@@ -279,7 +282,7 @@ Switch layouts (`ctrl-alt-shift-escape`), then remove `~/.config/herdr-app/mods/
 - `scripts/doctor` first.
 - `herdr-app status` shows the window's errors; `~/.config/herdr-app/*.error` shows files
   Herdr refused.
-- Logs are in `~/.cache/herdr-corral/`.
+- Logs are in `~/.cache/herdr-coven/`.
 - A run doesn't start anything: the window of the run's machine must be open on
   `projects-dracula`.
 - `Board config missing` in the sidebar: step 5 on that machine.

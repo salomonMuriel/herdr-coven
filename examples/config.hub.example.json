@@ -1,0 +1,16 @@
+{
+  "hub": {
+    "machine": "pi",
+    "ssh": "you@pi",
+    "host": "pi.your-tailnet.ts.net",
+    "dir": "herdr-hub",
+    "web": true
+  },
+  "standby": {
+    "machine": "desk",
+    "host": "desk.your-tailnet.ts.net",
+    "dir": "~/herdr-standby"
+  },
+  "person": "Jo",
+  "hq": "git/hq"
+}

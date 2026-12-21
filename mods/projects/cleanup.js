@@ -1,20 +1,21 @@
-// Once a Done task's branch is on main and close-sessions.js has closed its session, the
-// window of the task's machine runs scripts/task-cleanup, which removes the worktree, branch
-// and Neon branch when scripts/cleanup's rules call them safe and writes the outcome to the
-// card. The script runs detached: Neon and GitHub lookups outlast exec's 30 s.
+// Once a Done task's branch is on main, close-sessions.js has closed its session and
+// stop-worktrees.js has stopped what it left running, the window of the task's machine runs
+// scripts/task-cleanup, which removes the worktree, branch and Neon branch when
+// scripts/cleanup's rules call them safe and writes the outcome to the card. The script runs detached: Neon and GitHub lookups outlast exec's 30 s.
 import { exec, home } from "herdr";
 import { data, update } from "./store.js";
 import { self } from "./machines.js";
 import { isMerged } from "./merges.js";
 import { taskPlace } from "./worktrees.js";
-import { closeFinishedSessions, liveSession } from "./close-sessions.js";
+import { liveSession } from "./close-sessions.js";
 import { partsOf, partKey, recordPartCleanup } from "./task-repos.js";
+import { stopFinishedWorktrees, wasStopped } from "./stop-worktrees.js";
 
 const RUN_TIMEOUT_MS = 5 * 60000;
 const DAY_MS = 24 * 3600000;
 
-const scriptPath = () => `${home()}/git/herdr-corral/scripts/task-cleanup`;
-const logPath = () => `${home()}/.cache/herdr-corral/task-cleanup.log`;
+const scriptPath = () => `${home()}/git/herdr-coven/scripts/task-cleanup`;
+const logPath = () => `${home()}/.cache/herdr-coven/task-cleanup.log`;
 
 const LAUNCH = 'log="$1"; shift; mkdir -p "$(dirname "$log")"; echo "== $(date) $3" >> "$log"; nohup "$@" >> "$log" 2>&1 &';
 
@@ -84,7 +85,7 @@ async function cleanTask(task) {
     markWaiting(task, place.branch);
     return false;
   }
-  if (liveSession(task)) return false;
+  if (liveSession(task) || !wasStopped(task)) return false;
   try {
     await launch(task, place);
   } catch (error) {
@@ -94,9 +95,10 @@ async function cleanTask(task) {
 }
 
 export async function runCleanup() {
-  closeFinishedSessions();
   const machine = self();
-  if (!machine || stillRunning()) return;
+  if (!machine) return;
+  await stopFinishedWorktrees(candidates(machine));
+  if (stillRunning()) return;
   for (const task of candidates(machine)) {
     if (await cleanTask(task)) return;
   }

@@ -13,7 +13,7 @@ import { button, chip, fieldLabel, close, dialogHeader } from "./controls.js";
 import { lastPermissionMode, rememberPermissionMode, modeChips } from "./permission-mode.js";
 import { isClaudeCode } from "./trust.js";
 
-const REVIEW_CHOICES = [[null, "Each task's own"], ["free", "None"], ["code", "Code review"], ["every", "Your review"], ["both", "Both"]];
+const REVIEW_CHOICES = [[null, "Each task's own"], ["free", "None"], ["every", "Your review"]];
 
 function load(view, cx) {
   const machine = view.machine;

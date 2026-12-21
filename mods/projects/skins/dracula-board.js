@@ -1,7 +1,7 @@
-// Dracula's board (four columns in the editor area) and its top bar (a breadcrumb).
+// Dracula's board (by goal, or four columns, in the editor area) and its top bar (a breadcrumb).
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { openPopup, openDialog, boardShown, showBoard, showWork, showToday, todayMode, togglePanel, panelShown } from "../actions.js";
+import { openPopup, openDialog, boardShown, showBoard, showWork, showToday, showOverview, todayMode, overviewMode, projectMode, togglePanel, panelShown } from "../actions.js";
 import { STATUSES, STATUS_LABEL, IMPORTANCE_LABEL, data } from "../store.js";
 import { machineLabel, self } from "../machines.js";
 import { boardContext, setFilter } from "../board-context.js";
@@ -12,14 +12,14 @@ import { sessionMark, needsYouPill, openProject, openStart } from "./parts.js";
 import { LIST_DIALOG, PICKER_POPUP } from "../overlay-sizes.js";
 import { startPopup } from "../start-guard.js";
 import { waitingOn, dependenciesOf } from "../deps.js";
-import { awaitingReview, waiverLine, reviewSwitch, showsReviewSwitch, codeReviewLine } from "./review-parts.js";
+import { awaitingReview, waiverLine, reviewSwitch, showsReviewSwitch } from "./review-parts.js";
 import { cleanupLine } from "./cleanup-parts.js";
-import { codeReviewText } from "../code-review-plan.js";
 import { runLine, runStrip } from "./run-parts.js";
 import { runOf } from "../runs.js";
 import { isSelected, toggleSelected, toggleColumn, runChain } from "../board-select.js";
 import { otherRepos, canStartMore } from "../task-repos.js";
 import { issueNumber } from "../issues.js";
+import { goalsBoard, boardMode, setBoardMode } from "./goals-board.js";
 
 const EMPTY = { todo: "Nothing to do yet", doing: "No agent is on a task", review: "Nothing waiting for review", done: "Nothing finished in 30 days" };
 
@@ -89,7 +89,6 @@ function card(view, k, ctx, task) {
     .on_mouse_move((_e, cx) => dragOver(view, task.status, task.id, cx))
     .child(div().text_size(13).text_color(done ? k.muted : k.ink).when(done, (el) => el.line_through()).child(task.title))
     .when(Boolean(task.report || task.notes), (el) => el.child(summaryLine(k, task, session)))
-    .when(Boolean(codeReviewText(task)), (el) => el.child(codeReviewLine(k, task)))
     .when(task.status === "review", (el) => el.child(awaitingReview(k, task)))
     .when(Boolean(task.review_waived && task.waiver_quote), (el) => el.child(waiverLine(k, task.waiver_quote)))
     .when(showsReviewSwitch(task, ctx.group.project), (el) => el.child(reviewSwitch(k, task)))
@@ -158,20 +157,26 @@ export function board(view, model, k, projectId) {
         .child(filterTab("filter-all", "All repos", null))
         .children(ctx.repos.map((sp) => filterTab(`filter-${sp.id}`, sp.name, sp.id)))))
       .child(div().flex_1())
+      .child(h_flex().h(32).items_center()
+        .child(tabButton(k, "mode-goals", "Goals", boardMode() === "goals", (cx) => { setBoardMode("goals"); cx.notify(); }))
+        .child(tabButton(k, "mode-columns", "Columns", boardMode() === "columns", (cx) => { setBoardMode("columns"); cx.notify(); })))
       .child(div().text_size(12).text_color(k.faint).child(`${ctx.group.open} open`))
       .when(ctx.repos.length > 0, (el) => el.child(button(k, "board-issues", "Issues", "plain", () => openDialog("issues", { projectId: p.id }, LIST_DIALOG))))
       .child(button(k, "board-history", "History", "plain", () => openDialog("history", { projectId: p.id }, LIST_DIALOG)))
       .child(button(k, "board-new", "New task", "primary", () => newTask(p.id, "todo", ctx.filter))))
     .when(Boolean(strip), (el) => el.child(strip))
-    .child(h_flex().flex_1().min_h(0).gap(12).children(STATUSES.map((status) => column(view, k, ctx, status))));
+    .child(boardMode() === "goals"
+      ? goalsBoard(view, k, ctx, (task) => card(view, k, ctx, task))
+      : h_flex().flex_1().min_h(0).gap(12).children(STATUSES.map((status) => column(view, k, ctx, status))));
 }
 
 export function bar(view, model, k) {
   const s = model.sessions.find((x) => x.active);
   const group = model.groups.find((g) => g.project.id === s?.projectId);
   const repo = group?.subs.find((x) => x.sp.id === s?.subprojectId)?.sp;
-  const onBoard = boardShown() && !todayMode();
+  const onBoard = boardShown() && projectMode();
   const onToday = boardShown() && todayMode();
+  const onOverview = boardShown() && overviewMode();
   const sep = () => icon("chevron-right", 11, k.dim);
   return h_flex().size_full().bg(k.raw.darker).border_b(1).border_color(k.line).pl(12).pr(8).gap(8).items_center().font_family(k.font).text_size(12.5)
     .when(Boolean(group), (el) => el.child(div().size(8).rounded(2).bg(projectColor(group.project, model.groups.indexOf(group)))).child(div().text_color(k.muted).child(group.project.name)).child(sep()))
@@ -181,7 +186,8 @@ export function bar(view, model, k) {
     .when(Boolean(s?.branch) && !["main", "master"].includes(s?.branch), (el) => el.child(h_flex().gap(5).items_center().child(icon("git-branch", 12, k.dim)).child(div().text_color(k.raw.cyan).child(s.branch))))
     .child(div().flex_1().h_full().min_w(8))
     .child(h_flex().h_full()
-      .child(tabButton(k, "view-work", "Sessions", !onBoard && !onToday, () => showWork()))
+      .child(tabButton(k, "view-work", "Sessions", !boardShown(), () => showWork()))
+      .child(tabButton(k, "view-overview", "Overview", onOverview, () => showOverview()))
       .child(tabButton(k, "view-today", "Today", onToday, () => showToday()))
       .child(tabButton(k, "view-board", "Board", onBoard, () => showBoard(group?.project.id))))
     .child(div().w(1).h(16).bg(k.line))

@@ -30,7 +30,7 @@ Herdr's default groups work by machine and space. This layout groups by project 
 
 ## Capabilities and Constraints
 
-- Shared data (projects, subprojects, tasks) in one Postgres database (self-hosted on a Pi, Neon, or any other), reached over HTTP from the mods.
+- Shared data (projects, subprojects, tasks) in one Postgres database (self-hosted on the hub, Neon, or any other), reached over HTTP from the mods, with an optional standby.
 - Agent status words: working, blocked (needs the person), done (finished unseen), idle.
 - No horizontal tab bar: every session is a row in the left pane.
 - Task columns: To do, In progress, Review, Done.

@@ -1,0 +1,181 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""Build coven, the public copy of this repo, in a clone of the public repo and commit it there.
+
+  scripts/publish-coven
+
+Copies origin/main's tracked files, minus those .publish-private lists, into the clone at
+publish.dir in the board config (~/.cache/herdr-coven/public unless set), fails on any
+personal data the scan finds (machine and host names, the tailnet, emails, home folders, the
+board's project and repo names, the person's name, secrets), runs the tests in the copy and
+commits. It never pushes: push the commit once it has been reviewed.
+"""
+from __future__ import annotations
+
+import fnmatch
+import io
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+from typing import Callable
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "bin"))
+sys.path.insert(0, str(REPO / "scripts"))
+import herdr_config  # noqa: E402
+from publish_lib import scan, terms  # noqa: E402
+
+DEFAULT_DIR = "~/.cache/herdr-coven/public"
+PRIVATE_LIST = ".publish-private"
+TRAILER = "Published-from"
+
+
+def git(folder: Path, *args: str, check: bool = True) -> str:
+    result = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True)
+    if check and result.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} in {folder}: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def published_sha() -> str:
+    """origin/main, when this checkout is a clean main that matches it."""
+    if git(REPO, "symbolic-ref", "--quiet", "--short", "HEAD", check=False) != "main":
+        raise SystemExit("Publish from main.")
+    if git(REPO, "status", "--porcelain"):
+        raise SystemExit("Commit or stash your changes first.")
+    git(REPO, "fetch", "--quiet", "origin", "main")
+    sha = git(REPO, "rev-parse", "HEAD")
+    if sha != git(REPO, "rev-parse", "origin/main"):
+        raise SystemExit("main differs from origin/main: pull or push first.")
+    return sha
+
+
+def target_folder() -> Path:
+    folder = Path(herdr_config.get("publish.dir", DEFAULT_DIR)).expanduser()
+    if not (folder / ".git").exists():
+        raise SystemExit(f"No clone at {folder}: git clone <the public repo> {folder}")
+    if git(folder, "status", "--porcelain"):
+        raise SystemExit(f"{folder} has uncommitted changes; commit or discard them first.")
+    return folder
+
+
+def private_patterns(sha: str) -> list[str]:
+    listed = git(REPO, "show", f"{sha}:{PRIVATE_LIST}", check=False)
+    lines = (line.strip() for line in listed.splitlines())
+    return [PRIVATE_LIST, *(line for line in lines if line and not line.startswith("#"))]
+
+
+def is_private(path: str, patterns: list[str]) -> bool:
+    return any(fnmatch.fnmatch(path, p) or path.startswith(p.rstrip("/") + "/") for p in patterns)
+
+
+def remove_empty_parents(path: Path, root: Path) -> None:
+    for parent in path.parents:
+        if parent == root or not parent.is_dir() or any(parent.iterdir()):
+            return
+        parent.rmdir()
+
+
+def copy_tree(sha: str, folder: Path) -> None:
+    for tracked in git(folder, "ls-files", "-z").split("\0"):
+        if tracked:
+            (folder / tracked).unlink(missing_ok=True)
+            remove_empty_parents(folder / tracked, folder)
+    archive = subprocess.run(["git", "-C", str(REPO), "archive", sha], capture_output=True, check=True).stdout
+    patterns = private_patterns(sha)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        members = [m for m in tar.getmembers() if not is_private(m.name, patterns)]
+        tar.extractall(folder, members=members, filter="tar")
+    git(folder, "add", "-A")
+
+
+def restore(folder: Path) -> None:
+    """Back to the clone's last commit; a clone with no commits yet goes back to empty."""
+    if git(folder, "rev-parse", "--verify", "--quiet", "HEAD", check=False):
+        git(folder, "reset", "--quiet", "--hard", "HEAD")
+    else:
+        git(folder, "rm", "-rfq", "--cached", "--ignore-unmatch", ".")
+    git(folder, "clean", "-fdq")
+
+
+def checks(folder: Path) -> list[tuple[str, list[str]]]:
+    shell = [str(p.relative_to(folder)) for p in sorted((folder / "scripts").iterdir())
+             if p.is_file() and p.read_bytes()[:40].startswith(b"#!/usr/bin/env bash")]
+    found = [
+        ("hub tests", ["uv", "run", "--quiet", "--directory", "hub", "pytest", "-q"]),
+        ("guard tests", [sys.executable, "-m", "unittest", "discover", "-q", "-s", "mods/projects/agent"]),
+        ("hb and script tests", [sys.executable, "-m", "unittest", "discover", "-q", "-s", "tests"]),
+        ("mod logic tests", ["node", "--test", *sorted(str(p.relative_to(folder)) for p in (folder / "tests/projects").glob("*.test.js"))]),
+        *((f"bash -n {name}", ["bash", "-n", name]) for name in shell),
+    ]
+    if shutil.which("herdr-app"):
+        found.append(("mod check", ["herdr-app", "check", "mods/projects"]))
+    if shutil.which("docker"):
+        found.append(("schema snapshot", ["scripts/schema-snapshot", "--check"]))
+    return found
+
+
+def run_checks(folder: Path) -> list[str]:
+    failed = []
+    for title, argv in checks(folder):
+        result = subprocess.run(argv, cwd=folder, capture_output=True, text=True)
+        print(f"{'ok  ' if result.returncode == 0 else 'FAIL'}  {title}")
+        if result.returncode != 0:
+            failed.append(title)
+            print((result.stdout + result.stderr).strip()[-2000:])
+    return failed
+
+
+def commit_message(sha: str, folder: Path, is_clean: Callable[[str], bool]) -> str:
+    """The commits since the last publish, by subject; a subject that names something private is
+    left out, since history can't be changed."""
+    last = git(folder, "log", "-1", f"--format=%(trailers:key={TRAILER},valueonly)", check=False).strip()
+    known = last and subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", last, sha]).returncode == 0
+    lines = git(REPO, "log", "--no-merges", "--format=- %s", f"{last}..{sha}" if known else sha).splitlines()
+    shown = [line for line in lines if is_clean(line)]
+    header = [] if known else [f"First publish from this repo: {len(lines)} commits, the latest:"]
+    listed = shown[:40]
+    left_out = [f"({len(lines) - len(listed)} more not listed)"] if len(listed) < len(lines) else []
+    subjects = "\n".join([*header, *listed, *left_out])
+    return f"Publish herdr-coven {sha[:7]}\n\n{subjects}\n\n{TRAILER}: {sha}\n"
+
+
+def main() -> None:
+    sha = published_sha()
+    folder = target_folder()
+    print(f"Building coven {sha[:7]} in {folder}")
+    copy_tree(sha, folder)
+    files = [f for f in git(folder, "ls-files", "-z").split("\0") if f]
+    allowed = scan.read_allowed(REPO / "scripts/publish_lib/allowed.txt")
+    names = terms.all_terms()
+    pattern = scan.names_pattern(names, allowed)
+    message = commit_message(sha, folder, lambda line: not scan.line_hits(line, pattern, allowed))
+    hits = scan.scan_tree(folder, files, names, allowed)
+    hits += scan.scan_text("(commit message)", message, pattern, allowed)
+    if hits:
+        print(f"\n{len(hits)} personal-data hits; nothing committed:")
+        print("\n".join(str(hit) for hit in hits[:200]))
+        restore(folder)
+        sys.exit(1)
+    print("scan: clean")
+    failed = run_checks(folder)
+    if failed:
+        print(f"\nFailed in the copy: {', '.join(failed)}; nothing committed.")
+        restore(folder)
+        sys.exit(1)
+    if not git(folder, "diff", "--cached", "--name-only"):
+        print("Nothing new to publish.")
+        return
+    subprocess.run(["git", "-C", str(folder), "commit", "-q", "-F", "-"], input=message, text=True, check=True)
+    print(f"\nCommitted {git(folder, 'rev-parse', '--short', 'HEAD')} in {folder}; not pushed.")
+    print(f"Review: git -C {folder} show --stat HEAD")
+    print(f"Push once approved: git -C {folder} push origin HEAD")
+
+
+if __name__ == "__main__":
+    main()

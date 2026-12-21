@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Write schema/board.sql, the whole board in one file for scripts/migrate to put on an empty
+# database: applies the numbered schema/*.sql files in order to a throwaway postgres:18
+# container and dumps the result. Run it after adding a migration.
+#   --check   exit 1 when schema/board.sql differs from what the migrations make
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+container="${SCHEMA_SNAPSHOT_CONTAINER:-coven-schema-snapshot-$$}"
+check=false
+[[ "${1:-}" == "--check" ]] && check=true
+
+docker run -d --rm --name "$container" -e POSTGRES_PASSWORD=snapshot -e POSTGRES_DB=herdr postgres:18 >/dev/null
+trap 'docker stop "$container" >/dev/null 2>&1 || true' EXIT
+for _ in $(seq 60); do
+  docker exec "$container" pg_isready -q -U postgres -d herdr 2>/dev/null && break
+  sleep 1
+done
+sleep 1
+
+for file in "$repo"/schema/[0-9]*.sql; do
+  docker exec -i "$container" psql -q -X -v ON_ERROR_STOP=1 -U postgres -d herdr \
+    -c "set client_min_messages to warning" -f - < "$file" >/dev/null \
+    || { echo "$(basename "$file") failed on an empty database" >&2; exit 1; }
+done
+
+snapshot="$(mktemp)"
+{
+  echo "-- The board's schema as the numbered files in schema/ leave it, written by"
+  echo "-- scripts/schema-snapshot. scripts/migrate applies it to an empty database; changes go"
+  echo "-- in a new numbered file, then run scripts/schema-snapshot."
+  echo
+  echo "set check_function_bodies = false;"
+  echo
+  echo "begin;"
+  docker exec "$container" pg_dump -U postgres -d herdr --schema-only --no-owner --no-privileges \
+    | sed -e '/^--/d' -e '/^SET /d' -e '/^\\\(un\)\{0,1\}restrict /d' -e "/^SELECT pg_catalog.set_config('search_path'/d" \
+          -e 's/\bpublic\.//g' \
+    | cat -s
+  echo "commit;"
+} > "$snapshot"
+
+if $check; then
+  if ! diff -q "$snapshot" "$repo/schema/board.sql" >/dev/null 2>&1; then
+    echo "schema/board.sql is out of date: run scripts/schema-snapshot" >&2
+    rm -f "$snapshot"
+    exit 1
+  fi
+  rm -f "$snapshot"
+  echo "schema/board.sql is current"
+  exit 0
+fi
+mv "$snapshot" "$repo/schema/board.sql"
+echo "wrote schema/board.sql"

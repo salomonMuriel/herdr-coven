@@ -1,4 +1,4 @@
-// The Pi's last end-of-day digest in the Today view, with each agent's recap behind Recap.
+// The hub's last end-of-day digest in the Today view, with each agent's recap behind Recap.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { data } from "../store.js";
@@ -49,7 +49,7 @@ function recapRow(k, recap) {
 
 export function digestPanel(view, k, state) {
   const digest = state?.digest;
-  if (!digest) return section(k, "today-digest", "Digest", k.raw.yellow, null, [], { empty: state?.at ? "The Pi writes one each evening" : "Loading" });
+  if (!digest) return section(k, "today-digest", "Digest", k.raw.yellow, null, [], { empty: state?.at ? "The hub writes one each evening" : "Loading" });
   const body = digest.body ?? {};
   const recaps = body.recaps ?? [];
   view.showRecaps ??= false;

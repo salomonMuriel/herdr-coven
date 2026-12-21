@@ -2,15 +2,18 @@
 // mark narrows the tree to that project and adds what's waiting for review and up next.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { setShared, shared } from "herdr";
+import { setShared } from "herdr";
 import { showBoard } from "../../actions.js";
 import { STATUS_LABEL, KINDS } from "../../store.js";
 import { projectColor } from "../tokens.js";
-import { icon } from "../../controls.js";
+import { icon, tintedAction } from "../../controls.js";
 import { newTask, openTask } from "../../board-drag.js";
 import { iconButton, openProject, openStart, openScratch, sectionLabel, projectMark } from "../parts.js";
 import { tree, projectBody, sessionRow } from "./tree.js";
+import { follow, reveal, notePick } from "./follow.js";
 import { startCoordinator } from "../../coordinator.js";
+import { needsYou } from "../../needs-you.js";
+import { agentCounts } from "../../overview.js";
 import { hoverProject, dropOnProject, isDropTarget } from "../../session-drag.js";
 
 const RAIL = 56;
@@ -24,6 +27,7 @@ function badge(k, status) {
 }
 
 const choose = (id) => {
+  notePick();
   setShared("projects.focus", id);
   if (id !== "all" && id !== "loose") setShared("projects.board", id);
 };
@@ -39,17 +43,30 @@ function slot(k, id, tooltip, selected, content, status, action = () => choose(i
     .when(Boolean(b), (el) => el.child(b));
 }
 
-function sessionCount(k, count) {
+function agentCount(k, count) {
   return div().absolute().bottom(-4).left(-4).min_w(15).h(15).px(3).rounded_full().bg(k.raw.darkest)
     .flex().items_center().justify_center().text_size(10).font_weight(600).text_color(k.muted).child(String(count));
 }
 
-const sessionsTooltip = (g) => (g.sessions.length ? `${g.project.name} \u00b7 ${g.sessions.length} session${g.sessions.length === 1 ? "" : "s"}` : g.project.name);
+const coordinatorDot = (k) => div().absolute().top(-3).left(-3).size(11).rounded_full().bg(k.coordinator).border(2).border_color(k.raw.darkest);
+
+const coordinatorWaits = (g) => Boolean(g.coordinator) && needsYou([g.coordinator]).length > 0;
+
+function slotTooltip(g, agents, waits) {
+  const parts = [g.project.name];
+  if (agents.total) parts.push(`${agents.total} agent${agents.total === 1 ? "" : "s"}, ${agents.working} working`);
+  if (waits) parts.push("coordinator needs you");
+  if (g.toAccept) parts.push(`${g.toAccept} to accept`);
+  return parts.join(" \u00b7 ");
+}
 
 function projectSlot(view, k, model, g, chosen) {
   const selected = chosen === g.project.id;
-  return slot(k, g.project.id, sessionsTooltip(g), selected, projectMark(k, g.project, model.groups.indexOf(g), MARK, selected), g.status)
-    .when(g.sessions.length > 0, (el) => el.child(sessionCount(k, g.sessions.length)))
+  const waits = coordinatorWaits(g);
+  const agents = agentCounts(g);
+  return slot(k, g.project.id, slotTooltip(g, agents, waits), selected, projectMark(k, g.project, model.groups.indexOf(g), MARK, selected), g.status)
+    .when(agents.total > 0, (el) => el.child(agentCount(k, agents.total)))
+    .when(waits || g.toAccept > 0, (el) => el.child(coordinatorDot(k)))
     .on_mouse_down("right", () => openProject(g.project.id))
     .on_hover((on, cx) => hoverProject(view, g.project.id, on, cx))
     .on_mouse_up("left", () => dropOnProject(view, g.project.id))
@@ -98,18 +115,20 @@ function taskLine(k, task, group) {
 
 function projectPanel(view, k, model, group, now) {
   const p = group.project;
+  const body = projectBody(view, k, group, 0, now);
+  reveal(view, view.focusScroll, p.id, body.active);
   const index = model.groups.indexOf(group);
   const todo = group.tasks.filter((t) => t.status === "todo").sort((a, b) => a.position - b.position);
   const review = group.tasks.filter((t) => t.status === "review");
   return v_flex().flex_1().min_w(0).h_full()
     .child(panelHead(k, p.name, projectColor(p, index), [
       iconButton(k, "f-board", "layers", "Board", () => showBoard(p.id)),
-      ...(group.coordinator || group.subs.length === 0 ? [] : [iconButton(k, "f-coordinator", "pin", "Start coordinator", () => startCoordinator(p.id))]),
+      ...(group.coordinator ? [] : [tintedAction("f-coordinator", "Coordinator", k.coordinator, () => startCoordinator(p.id))]),
       ...(group.subs.length === 0 ? [] : [iconButton(k, "f-new", "plus", "New session", () => openStart(p.id))]),
       iconButton(k, "f-edit", "settings", "Edit project", () => openProject(p.id)),
     ]))
-    .child(v_flex().id("focus-body").flex_1().min_h(0).pt(4).pb(10).overflow_y_scrollbar()
-      .children(projectBody(view, k, group, 0, now))
+    .child(v_flex().id("focus-body").flex_1().min_h(0).pt(4).pb(10).overflow_y_scrollbar().track_scroll(view.focusScroll)
+      .children(body.rows)
       .when(review.length > 0, (el) => el.child(sectionLabel(k, "f-review", STATUS_LABEL.review, review.length)).children(review.map((t) => taskLine(k, t, group))))
       .child(sectionLabel(k, "f-next", "Up next", todo.length))
       .children(todo.slice(0, 5).map((t) => taskLine(k, t, group)))
@@ -118,22 +137,28 @@ function projectPanel(view, k, model, group, now) {
 }
 
 function loosePanel(view, model, k, now) {
+  reveal(view, view.focusScroll, "loose", model.unsorted.findIndex((s) => s.active));
   return v_flex().flex_1().min_w(0).h_full()
     .child(panelHead(k, "Not in a project", k.ink, [iconButton(k, "f-scratch", "plus", "Scratch session", () => openScratch())]))
-    .child(v_flex().id("focus-body").flex_1().min_h(0).pt(4).overflow_y_scrollbar()
+    .child(v_flex().id("focus-body").flex_1().min_h(0).pt(4).overflow_y_scrollbar().track_scroll(view.focusScroll)
       .children(model.unsorted.map((s) => sessionRow(view, k, s, 0, now)))
       .when(model.unsorted.length === 0, (el) => el.child(h_flex().id("f-scratch-empty").h(28).px(12).gap(7).items_center().cursor_pointer()
         .text_size(12).text_color(k.faint).hover((s) => s.text_color(k.ink))
         .on_click(() => openScratch()).child(icon("plus", 12, k.dim)).child("Scratch session"))));
 }
 
+function allPanel(view, model, k) {
+  const all = tree(view, model, k, view.treeScroll);
+  reveal(view, view.treeScroll, "all", all.active);
+  return v_flex().flex_1().min_w(0).h_full().child(panelHead(k, "All projects", k.ink)).child(all.element);
+}
+
 export function focus(view, model, k) {
   const now = Date.now();
-  const stored = shared("projects.focus") ?? "all";
-  const group = model.groups.find((g) => g.project.id === stored);
-  const chosen = group || stored === "loose" ? stored : "all";
+  const chosen = follow(view, model);
+  const group = model.groups.find((g) => g.project.id === chosen);
   const panel = group ? projectPanel(view, k, model, group, now)
     : chosen === "loose" ? loosePanel(view, model, k, now)
-    : v_flex().flex_1().min_w(0).h_full().child(panelHead(k, "All projects", k.ink)).child(tree(view, model, k));
+    : allPanel(view, model, k);
   return h_flex().flex_1().min_h(0).child(rail(view, k, model, chosen)).child(panel);
 }

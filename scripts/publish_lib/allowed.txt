@@ -1,0 +1,17 @@
+# Words that may name a machine, a project or a repo and still appear in coven: they are
+# ordinary words or this project's own names. One per line, case ignored.
+herdr
+herdr-coven
+coven
+hq
+visible
+admin
+crm
+frontend
+marketing
+homelab
+desk
+laptop
+pi
+# The public repo's own address.
+github.com/salomonMuriel/herdr-coven

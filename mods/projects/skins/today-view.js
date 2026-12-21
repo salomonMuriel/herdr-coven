@@ -1,5 +1,5 @@
 // Today, in the board's place: today's picks, agents waiting, review and important work on the
-// left; what changed since the person left, quiet projects and the Pi's digest on the right.
+// left; what changed since the person left, quiet projects and the hub's digest on the right.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { openPopup } from "../actions.js";

@@ -5,7 +5,9 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-config="$repo/scripts/herdr_config.py"
+config="$repo/bin/herdr_config.py"
+# Without hosts the config names no other machine, so a deploy would quietly skip them.
+python3 "$config" get hosts >/dev/null || { echo "Add hosts to the board config first (INSTALL.md step 5); scripts/doctor checks it." >&2; exit 1; }
 read -r -a machines <<<"$(python3 "$config" machines | tr "\n" " ")"
 mod_excludes=(--exclude cache/ --exclude '*.d.ts' --exclude jsconfig.json --exclude VERSION)
 local_only=false
@@ -44,7 +46,7 @@ copy_files() {
   rsync -a "$repo/layouts/projects-dracula.json" "$dest/layouts/"
   rsync -a "$repo/themes/dracula.json" "$dest/themes/"
   rsync -a "$repo/PRODUCT.md" "$dest/"
-  rsync -a "$repo/bin/hb" "$repo/bin/hb_coordinator.py" "$repo/bin/herdr-ask" "$repo/bin/herdr-presence" "$repo/bin/herdr-approve" "$(home_path "$machine" .local/bin)/"
+  rsync -a "$repo/bin/hb" "$repo"/bin/hb_*.py "$repo/bin/herdr_config.py" "$repo/bin/herdr-ask" "$repo/bin/herdr-presence" "$repo/bin/herdr-approve" "$repo/bin/herdr-resume" "$(home_path "$machine" .local/bin)/"
 }
 
 merge_keys() {
@@ -57,7 +59,7 @@ merge_keys() {
   echo "$machine: keys.json updated"
 }
 
-# Adds the herdr-ask and herdr-approve hooks to Claude Code's settings, next to whatever hooks are there.
+# Adds the herdr-ask, herdr-approve and herdr-resume hooks to Claude Code's settings, next to whatever hooks are there.
 merge_hooks() {
   local machine="$1" current merged
   current="$(run_on "$machine" 'cat "$HOME/.claude/settings.json" 2>/dev/null || true')"
@@ -99,9 +101,9 @@ write_version() {
 sync_clone() {
   local machine="$1" head
   [[ "$machine" == "$self" ]] && return
-  head="$(run_on "$machine" 'cd "$HOME/git/herdr-corral" && [ "$(git symbolic-ref --quiet --short HEAD)" = main ] && git pull --ff-only --quiet origin main && git rev-parse HEAD' 2>&1)" || true
+  head="$(run_on "$machine" 'cd "$HOME/git/herdr-coven" && [ "$(git symbolic-ref --quiet --short HEAD)" = main ] && git pull --ff-only --quiet origin main && git rev-parse HEAD' 2>&1)" || true
   [[ "$head" == "$sha" ]] && return
-  echo "$machine: ~/git/herdr-corral isn't at ${sha:0:7}, so its scripts are stale: ${head##*$'\n'}" >&2
+  echo "$machine: ~/git/herdr-coven isn't at ${sha:0:7}, so its scripts are stale: ${head##*$'\n'}" >&2
   stale_clones+=("$machine")
 }
 
@@ -116,6 +118,11 @@ targets=()
 for machine in "${machines[@]}"; do
   if ! reachable "$machine"; then
     echo "== $machine: unreachable, it catches up when its window opens" >&2
+    continue
+  fi
+  # The mod runs scripts from this clone, so a machine without it would get a broken window.
+  if ! run_on "$machine" 'test -d "$HOME/git/herdr-coven/.git"'; then
+    echo "== $machine: no clone at ~/git/herdr-coven (scripts/move-checkout renames an older one), skipped" >&2
     continue
   fi
   echo "== $machine"
@@ -151,5 +158,5 @@ if (( ${#failed[@]} )); then
   echo "Check failed on: ${failed[*]}" >&2
   exit 1
 fi
-(( ${#stale_clones[@]} )) && echo "Pull ~/git/herdr-corral by hand on: ${stale_clones[*]}" >&2
+(( ${#stale_clones[@]} )) && echo "Pull ~/git/herdr-coven by hand on: ${stale_clones[*]}" >&2
 (( ${#targets[@]} )) || { echo "No machine reached" >&2; exit 1; }

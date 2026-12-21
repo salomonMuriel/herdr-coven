@@ -4,8 +4,11 @@
   herdr-ask set     PermissionRequest: reads the hook's JSON on stdin and sets
                     herdr.ask=plan|question|permission on the terminal
   herdr-ask clear   any later event: removes the label once the agent moves on
-  herdr-ask prompt  UserPromptSubmit: clears as above, and when the prompt isn't one the
-                    board forwarded, the question a coordinator passed on with hb ask
+  herdr-ask prompt  UserPromptSubmit: clears as above, and when the person typed the prompt,
+                    the question a coordinator passed on with hb ask. In a coordinated worker,
+                    a prompt the person typed is recorded in a label the board passes on to
+                    its coordinator, so it knows what the person said. In a coordinator, its
+                    time is stamped, so the window rotates it only when the person is away
 
 The window shows the label on the agent's row while Herdr reports it blocked.
 """
@@ -14,21 +17,39 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Optional
 
 LABEL = "herdr.ask"
 ASK_BY_TOOL = {"ExitPlanMode": "plan", "AskUserQuestion": "question"}
 # Clearing runs after every tool call, so a marker file saves an hc call when nothing is set.
-MARKERS = Path.home() / ".cache/herdr-corral/ask"
+MARKERS = Path.home() / ".cache/herdr-coven/ask"
 # hb ask in a coordinator's session writes these; each holds the labelled terminal.
-COORDINATOR_MARKERS = Path.home() / ".cache/herdr-corral/coordinator-ask"
+COORDINATOR_MARKERS = Path.home() / ".cache/herdr-coven/coordinator-ask"
 COORDINATOR_LABELS = ("herdr.coordinator.ask", "herdr.coordinator.asked")
-# mods/projects/coordinator-watch.js starts every message it sends with this.
-BOARD_PREFIX = "[board]"
+# On a coordinated worker, and on a coordinator's own terminal, set by mods/projects/coordinator-watch.js.
+COORDINATED = "herdr.coordinated"
+COORDINATOR = "herdr.coordinator"
+# Mirrors PERSON_AT_LABEL in mods/projects/coordinator-labels.js.
+PERSON_AT_LABEL = "herdr.person.at"
+# The person's last prompts to a coordinated worker, for coordinator-watch.js to pass on.
+SAID_LABEL = "herdr.person.said"
+SAID_KEPT = 3
+# Prompts the person didn't type: the board's and the coordinator's prefixes, text another
+# terminal sent with hc send (<hc from=...>), hc's own notes about terminals (<hc>...), and
+# Claude Code's background notifications and subagent hand-backs. Long sends arrive wrapped in a paste.
+PASTE_WRAPPER = re.compile(r"^(?:\s*<\\?pasted_content[^>]*>)*\s*")
+MACHINE_STARTS = ("[board]", "[coordinator]", "<hc from=", "<hc>", "<task-notification>", "<agent-message")
+# The window sends this when a coordinator rotates; it answers nothing.
+CLEAR_COMMAND = "/clear"
+# A task's first prompt is its brief, sent by the window; one marker per conversation once seen.
+PROMPTED = Path.home() / ".cache/herdr-coven/prompted"
+FORWARD_CHARS = 1500
 
 
 def hc_path() -> Optional[str]:
@@ -74,21 +95,67 @@ def clear_ask(terminal: str) -> None:
     marker.unlink(missing_ok=True)
 
 
-def from_board(hook_input: str) -> bool:
+def prompt_of(hook_input: str) -> str:
     try:
-        prompt = str(json.loads(hook_input).get("prompt") or "")
+        return str(json.loads(hook_input).get("prompt") or "")
     except ValueError:
+        return ""
+
+
+def typed_by_person(prompt: str) -> bool:
+    unwrapped = PASTE_WRAPPER.sub("", prompt, count=1)
+    if unwrapped.strip() == CLEAR_COMMAND:
         return False
-    return BOARD_PREFIX in prompt[:200]
+    return bool(unwrapped.strip()) and not unwrapped.startswith(MACHINE_STARTS)
 
 
-def clear_coordinator_ask(terminal: str) -> None:
+def clear_coordinator_ask(terminal: str, hook_input: str) -> None:
     marker = COORDINATOR_MARKERS / terminal
-    if not marker.exists() or from_board(sys.stdin.read()):
+    if not marker.exists() or not typed_by_person(prompt_of(hook_input)):
         return
     asked_on = marker.read_text().strip() or terminal
     set_labels(asked_on, [f"{name}=" for name in COORDINATOR_LABELS])
     marker.unlink(missing_ok=True)
+
+
+def labels_of(terminal: str) -> dict[str, str]:
+    hc = hc_path()
+    if not hc:
+        return {}
+    try:
+        result = subprocess.run([hc, "get", terminal, "--json"], capture_output=True, text=True, timeout=3)
+        if result.returncode != 0:
+            return {}
+        return json.loads(result.stdout).get("labels") or {}
+    except (subprocess.TimeoutExpired, ValueError, AttributeError):
+        return {}
+
+
+def first_prompt(conversation: str) -> bool:
+    marker = PROMPTED / conversation
+    if marker.exists():
+        return False
+    PROMPTED.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    return True
+
+
+def said_entries(raw: str) -> list[dict[str, object]]:
+    try:
+        entries = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+def tell_coordinator(terminal: str, labels: dict[str, str], prompt: str) -> None:
+    session = labels.get("herdr.claude-session") or ""
+    if first_prompt(f"{terminal}-{session}") or not labels.get(COORDINATED):
+        return
+    text = prompt if len(prompt) <= FORWARD_CHARS else f"{prompt[:FORWARD_CHARS]}…"
+    entries = said_entries(labels.get(SAID_LABEL, ""))
+    entries.append({"at": int(time.time() * 1000), "text": text})
+    set_labels(terminal, [f"{SAID_LABEL}={json.dumps(entries[-SAID_KEPT:], ensure_ascii=False)}"])
 
 
 def main(argv: list[str]) -> None:
@@ -103,8 +170,16 @@ def main(argv: list[str]) -> None:
         clear_ask(terminal)
         return
     if command == "prompt":
+        hook_input = sys.stdin.read()
         clear_ask(terminal)
-        clear_coordinator_ask(terminal)
+        clear_coordinator_ask(terminal, hook_input)
+        prompt = prompt_of(hook_input).strip()
+        if not typed_by_person(prompt):
+            return
+        labels = labels_of(terminal)
+        if labels.get(COORDINATOR):
+            set_labels(terminal, [f"{PERSON_AT_LABEL}={int(time.time() * 1000)}"])
+        tell_coordinator(terminal, labels, prompt)
         return
     sys.exit(__doc__.strip())
 

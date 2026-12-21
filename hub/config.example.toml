@@ -1,0 +1,30 @@
+# Copy to ~/.config/herdr-board/hub.toml on each machine you deploy from; scripts/deploy-hub
+# builds it into the image. Every field without a value here has a default in config.py.
+
+# Tailscale logins the web page answers; everyone else on the tailnet gets 403.
+web_logins = ["you@example.com"]
+
+# Machines the service follows. `ssh` is the destination as the hub reaches it over the
+# tailnet; `hc` (default ~/.local/bin/hc) is spelled out because non-interactive ssh shells
+# don't have ~/.local/bin on their PATH.
+
+[[machines]]
+name = "desk"
+ssh = "you@desk"
+# Where the nightly board dump lands on this machine; point it at a folder you back up.
+backup_dir = "~/.local/share/herdr-board"
+
+[[machines]]
+name = "laptop"
+ssh = "you@laptop"
+
+# The end-of-day digest: written for the Today view and pushed at `at` (hub local time).
+# recaps adds each agent's reports of the day.
+[digest]
+at = 19:00:00
+recaps = true
+
+# Phone alerts through the herdr-ntfy container. Links open the web page at hub.host
+# from the board config unless agent_url is set here.
+[alerts]
+topic = "herdr"

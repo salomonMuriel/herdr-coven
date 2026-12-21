@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Build and restart the hub (any always-on Linux box with Docker and Tailscale) from
+# origin/main's hub/ folder, as the Docker Compose project herdr-hub in ~/<hub.dir>.
+#   --board-only        just the board: Postgres (herdr-db) and its gateway (herdr-sql)
+#   --set-board         afterwards, point this machine's config at the hub's board
+#   --move-from <dir>   once, before the deploy: stop the hub's containers and move their folder
+#                       ~/<dir> (data, passwords and all) to ~/<hub.dir>
+# Reads hub.ssh, hub.host and hub.dir from ~/.config/herdr-board/config.json and, without
+# --board-only, the service's settings from ~/.config/herdr-board/hub.toml.
+set -euo pipefail
+
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+config="$repo/bin/herdr_config.py"
+board_only=false
+set_board=false
+move_from=""
+while (( $# )); do
+  case "$1" in
+    --board-only) board_only=true ;;
+    --set-board) set_board=true ;;
+    --move-from) move_from="${2:?--move-from needs a folder under the hub home}"; shift ;;
+    *) echo "usage: scripts/deploy-hub [--board-only] [--set-board] [--move-from <dir>]" >&2; exit 1 ;;
+  esac
+  shift
+done
+
+host="${HERDR_HUB_SSH:-$(python3 "$config" get hub.ssh)}"
+hub_host="$(python3 "$config" get hub.host)"
+dest="$(python3 "$config" get hub.dir herdr-hub)"
+hub_settings="${HERDR_HUB_SETTINGS:-$HOME/.config/herdr-board/hub.toml}"
+board_config="${HERDR_BOARD_CONFIG:-$HOME/.config/herdr-board/config.json}"
+containers=(herdr-hub herdr-sql herdr-db herdr-ntfy)
+port=8095
+web_port=8096
+ntfy_port=2586
+sql_port=8097
+db_port=5440
+
+if ! $board_only && [[ ! -f "$hub_settings" ]]; then
+  echo "No $hub_settings: copy hub/config.example.toml there and fill it in, or use --board-only." >&2
+  exit 1
+fi
+
+# The containers keep their data in bind mounts under the folder, so a stop, a move and an up
+# carry everything over. Containers from an older name or compose project are removed by name.
+move_hub() {
+  local from="$1"
+  if ! ssh "$host" "test -d ~/$from && test ! -e ~/$dest"; then
+    echo "--move-from needs ~/$from on the hub and nothing at ~/$dest yet." >&2
+    exit 1
+  fi
+  # Built first under a scratch folder, so the board is down for a restart, not a build.
+  ssh "$host" "mkdir -p ~/.cache"
+  rsync -a --delete "$build/hub/" "$host:.cache/herdr-hub-build/"
+  # Compose reads every env_file when it loads the project, even just to build.
+  ssh "$host" "cd ~/.cache/herdr-hub-build && mkdir -p data && : > data/db.env && docker compose -p herdr-hub build"
+  echo "Stopping ${containers[*]} and herdr-pi on the hub; the board is down until the deploy finishes."
+  ssh "$host" "rm -rf ~/.cache/herdr-hub-build; docker rm -f ${containers[*]} herdr-pi >/dev/null 2>&1; mkdir -p \"\$(dirname ~/$dest)\" && mv ~/$from ~/$dest"
+  cat >&2 <<EOF
+Moved ~/$from to ~/$dest on the hub. If another compose file includes $from/compose.yml
+(like ~/homelab/compose.yml), take that include out.
+To go back: ssh $host 'cd ~/$dest && docker compose -p herdr-hub down && mv ~/$dest ~/$from',
+restore the include and run docker compose up -d where it was.
+EOF
+}
+
+git -C "$repo" fetch --quiet origin main
+sha="$(git -C "$repo" rev-parse origin/main)"
+
+build="$(mktemp -d)"
+trap 'rm -rf "$build"' EXIT
+git -C "$repo" archive origin/main hub | tar -x -C "$build"
+$board_only || cp "$hub_settings" "$build/hub/config.toml"
+printf '%s %s %s\n' "${sha:0:7}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(hostname -s)" > "$build/hub/VERSION"
+printf 'HERDR_TZ=%s\nHERDR_HUB_HOST=%s\nHERDR_UID=%s\nHERDR_GID=%s\n' \
+  "${HERDR_TZ:-$(ssh "$host" 'cat /etc/timezone 2>/dev/null || echo UTC')}" "$hub_host" \
+  "$(ssh "$host" 'id -u')" "$(ssh "$host" 'id -g')" > "$build/hub/.env"
+
+[[ -n "$move_from" ]] && move_hub "$move_from"
+
+ssh "$host" "mkdir -p ~/$dest/data/ntfy ~/$dest/data/postgres"
+# The board's database passwords, made once. A standby copies this file.
+ssh "$host" "test -f ~/$dest/data/db.env || (umask 077 && for name in POSTGRES_PASSWORD REPLICATOR_PASSWORD; do
+  printf '%s=%s\\n' \$name \$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \\n'); done > ~/$dest/data/db.env)"
+rsync -a --delete --exclude data/ "$build/hub/" "$host:$dest/"
+
+compose="cd ~/$dest && docker compose -p herdr-hub"
+# Tailnet only, never funnel.
+if $board_only; then
+  ssh "$host" "$compose up -d --build herdr-db herdr-sql"
+else
+  # The web page adds tasks to the board with the same credentials as the machines.
+  # macOS's openrsync has no --chmod, and umask keeps the file private from its first byte.
+  [[ -f "$board_config" ]] && ssh "$host" "umask 077 && cat > ~/$dest/data/board.json" < "$board_config"
+  # Its key for machines that take ordinary SSH keys rather than Tailscale SSH.
+  ssh "$host" "test -f ~/$dest/data/id_ed25519 || ssh-keygen -q -t ed25519 -N '' -C herdr-hub -f ~/$dest/data/id_ed25519"
+  ssh "$host" "$compose up -d --build"
+  # The page answers only the logins in hub.toml's web_logins.
+  ssh "$host" "tailscale serve --bg --https=$web_port http://127.0.0.1:$web_port >/dev/null"
+  ssh "$host" "tailscale serve --bg --https=$ntfy_port http://127.0.0.1:$ntfy_port >/dev/null"
+fi
+ssh "$host" "tailscale serve --bg --https=$sql_port http://127.0.0.1:$sql_port >/dev/null"
+# Migrations, backups and a standby reach Postgres here; it asks for the password itself.
+ssh "$host" "tailscale serve --bg --tcp=$db_port tcp://127.0.0.1:$db_port >/dev/null"
+
+wait_for() {
+  local what="$1" url="$2"
+  for _ in $(seq 30); do
+    if health="$(ssh "$host" "curl -fsS --max-time 10 $url" 2>/dev/null)"; then
+      echo "$what ${sha:0:7} is up: $health"
+      return
+    fi
+    sleep 2
+  done
+  echo "$what didn't answer; see: ssh $host docker logs $what" >&2
+  exit 1
+}
+
+wait_for herdr-sql "http://127.0.0.1:$sql_port/health"
+if ! $board_only; then
+  wait_for herdr-hub "http://127.0.0.1:$port/health"
+  echo "web page: https://$hub_host:$web_port"
+  echo "For machines without Tailscale SSH, add this key to their ~/.ssh/authorized_keys:"
+  ssh "$host" "cat ~/$dest/data/id_ed25519.pub"
+fi
+
+if $set_board; then
+  password="$(ssh "$host" "sed -n 's/^POSTGRES_PASSWORD=//p' ~/$dest/data/db.env")"
+  printf 'postgresql://herdr:%s@%s:%s/herdr' "$password" "$hub_host" "$db_port" \
+    | python3 "$repo/scripts/board_config.py" "$board_config" "$hub_host:$sql_port" -
+  echo "board in $board_config now points at the hub; copy that file to your other machines."
+fi

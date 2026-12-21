@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """hb: an agent reports to its task on the Herdr board.
 
-  hb done "<summary>"        finished: the card moves to Review with the summary,
-                             or to Done when the task needs no review; with code
-                             review on, a code review of the branch runs first
+  hb done "<summary>" [--verified LEVEL] [--concerns "<text>"] [--followups "<text>"]
+                             finished: the card moves to Review with the summary,
+                             or to Done when the task needs no review. LEVEL says
+                             how you checked it: live-ui, tests, types-only or none
   hb ask "<question>"        you need the person: the card shows the question
   hb note "<progress>"       progress for the card
-  hb add "<title>" [notes]   a new To do task in the same project and repo
+  hb add "<title>" [notes]   follow-up work: to the project's coordinator when one
+                             runs this task, else a new To do task in the same repo
   hb show                    the task this terminal works on
 
 The task is the one whose tab is this terminal's Herdr tab, in the task's own repo
@@ -34,18 +36,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 import hb_coordinator
+from herdr_config import machine_for_host, sql_endpoint
+import hb_workers
 
 LOCAL_BIN = Path.home() / ".local/bin"
 CONFIG_PATH = Path(os.environ.get("HERDR_BOARD_CONFIG", Path.home() / ".config/herdr-board/config.json"))
 REPORT_KINDS = ("done", "ask", "note")
-MAX_REVIEW_ROUNDS = 3
 STATUS_LABEL = {"todo": "To do", "doing": "In progress", "review": "Review", "done": "Done"}
-
-
-def sql_endpoint(host: str) -> str:
-    """board.host is a bare host (https) or a full base URL like http://127.0.0.1:8097."""
-    base = host.rstrip("/") if "://" in host else f"https://{host}"
-    return f"{base}/sql"
 
 
 def fail(message: str) -> None:
@@ -73,7 +70,7 @@ def post(body: dict[str, Any]) -> dict[str, Any]:
     config = load_config()
     board = config["board"]
     request = urllib.request.Request(
-        sql_endpoint(board['host']),
+        sql_endpoint(board["host"]),
         data=json.dumps(body).encode(),
         headers={
             "Content-Type": "application/json",
@@ -102,12 +99,10 @@ def sql(query: str, params: list[Any]) -> list[dict[str, Any]]:
 
 
 def machine_name() -> str:
-    host = socket.gethostname()
-    names = load_config().get("machines") or {}
-    return names.get(host) or names.get(host.split(".")[0]) or host.split(".")[0]
+    return machine_for_host(socket.gethostname(), load_config().get("machines") or {})
 
 
-# The same transaction tells task_events (schema/0001_board.sql) who on this machine wrote it.
+# The same transaction tells task_events (schema/0013) who on this machine wrote it.
 def write_all(queries: list[tuple[str, list[Any]]], actor: str = "agent") -> list[dict[str, Any]]:
     tag = {
         "query": "select set_config('herdr.actor', $1, true), set_config('herdr.machine', $2, true)",
@@ -149,8 +144,7 @@ def labelled_terminal() -> tuple[str, dict[str, str]]:
 
 TASK_COLUMNS = (
     "t.id, t.project_id, t.subproject_id, t.title, t.status, t.tab, t.needs_review, t.review_waived,"
-    " t.waiver_quote, t.code_review, t.code_review_state, t.code_review_round, t.code_review_open,"
-    " p.review_mode, p.code_review as project_code_review"
+    " t.waiver_quote, t.code_review, t.accepted_at, p.review_mode, p.code_review as project_code_review"
 )
 
 
@@ -183,20 +177,17 @@ def is_other_repo(task: dict[str, Any]) -> bool:
     return bool(task.get("part_subproject_id"))
 
 
-# Mirrors needsReview in mods/projects/review.js.
+# Mirrors needsReview in mods/projects/review.js: a project or task still set to code
+# review gets the person's review.
 def needs_review(task: dict[str, Any]) -> bool:
     if task.get("review_waived"):
         return False
     if task.get("needs_review") is not None:
         return bool(task["needs_review"])
-    return task.get("review_mode") != "free"
-
-
-# Mirrors codeReviewOn in mods/projects/review.js.
-def code_review_on(task: dict[str, Any]) -> bool:
+    by_mode = task.get("review_mode") != "free"
     if task.get("code_review") is not None:
-        return bool(task["code_review"])
-    return bool(task.get("project_code_review"))
+        return bool(task["code_review"]) or by_mode
+    return by_mode or bool(task.get("project_code_review"))
 
 
 def review_label(task: dict[str, Any]) -> str:
@@ -235,36 +226,9 @@ def finish(task: dict[str, Any], text: str) -> None:
     print(f"{task['title']}: moved to Done ({review_label(task)})")
 
 
-# A review already under way keeps going; one that failed for good starts over at round 1.
-def queue_code_review(task: dict[str, Any], text: str) -> None:
-    state = task.get("code_review_state")
-    if state in ("queued", "running"):
-        write("update tasks set report = $2, report_kind = 'done', reported_at = now(), updated_at = now() where id = $1", [task["id"], text])
-        print(f"{task['title']}: code review already under way; its findings come to you as a message")
-        return
-    restart = state in (None, "failed", "passed")
-    write(
-        "update tasks set status = 'doing', done_at = null, report = $2, report_kind = 'done', reported_at = now(),"
-        " updated_at = now(), code_review_state = 'queued', code_review_at = now(),"
-        " code_review_round = case when $3::boolean then 0 else code_review_round end where id = $1",
-        [task["id"], text, restart],
-    )
-    round_number = 1 if restart else int(task.get("code_review_round") or 0) + 1
-    print(f"{task['title']}: code review queued (round {round_number} of {MAX_REVIEW_ROUNDS}). "
-          "Stop here: its findings, or the next step, come to you as a message.")
-
-
-# After a pass with no review from the person, the agent merges and its next hb done
-# finishes the task. With the person's review, an hb done after a pass is work sent back.
-def wants_code_review(task: dict[str, Any]) -> bool:
-    if not code_review_on(task):
-        return False
-    return task.get("code_review_state") != "passed" or needs_review(task)
-
-
 def report(task: dict[str, Any], kind: str, text: str) -> None:
-    if kind == "done" and wants_code_review(task):
-        queue_code_review(task, text)
+    if kind == "done" and task.get("accepted_at") and task["status"] == "review":
+        finish(task, text)
         return
     if kind == "done" and not needs_review(task):
         finish(task, text)
@@ -312,25 +276,20 @@ def add(task: dict[str, Any], title: str, notes: str) -> None:
     print(f"Added {title} ({task_id}) to To do")
 
 
-def code_review_label(task: dict[str, Any]) -> str:
-    if not code_review_on(task):
-        return "no code review"
-    state = task.get("code_review_state")
-    if not state:
-        return "code review on"
-    return f"code review {state} (round {task.get('code_review_round') or 0} of {MAX_REVIEW_ROUNDS})"
-
-
 def show(task: dict[str, Any]) -> None:
     status = STATUS_LABEL.get(task["status"], task["status"])
     part = f", {task['part_repo']} part (the task's own repo is {task['lead_repo']})" if is_other_repo(task) else ""
-    print(f"{task['title']} ({task['id']}): {status}, {review_label(task)}, {code_review_label(task)}{part}")
+    print(f"{task['title']} ({task['id']}): {status}, {review_label(task)}{part}")
+
+
+def coordinator_board() -> hb_coordinator.Board:
+    return hb_coordinator.Board(sql=sql, write=write_all, fail=fail, tool=tool, machine=machine_name(),
+                                new_id=new_id, nudge=nudge_window)
 
 
 # A coordinator's tab is in the coordinators table, not on a task.
 def run_as_coordinator(terminal: str, tab: str, command: str, args: list[str]) -> bool:
-    board = hb_coordinator.Board(sql=sql, write=write_all, fail=fail, tool=tool, machine=machine_name(),
-                                 new_id=new_id, nudge=nudge_window, hosts=load_config().get("hosts") or {})
+    board = coordinator_board()
     coordinator = hb_coordinator.find(board, tab)
     if not coordinator:
         return False
@@ -338,8 +297,12 @@ def run_as_coordinator(terminal: str, tab: str, command: str, args: list[str]) -
     return True
 
 
+def wants_help(argv: list[str]) -> bool:
+    return not argv or argv[0] == "help" or any(arg in ("-h", "--help") for arg in argv)
+
+
 def main(argv: list[str]) -> None:
-    if not argv or argv[0] in ("-h", "--help", "help"):
+    if wants_help(argv):
         print(__doc__.strip())
         print(f"\n{hb_coordinator.USAGE}")
         return
@@ -354,12 +317,17 @@ def main(argv: list[str]) -> None:
         if not args or not args[0].strip():
             fail('usage: hb add "<title>" [notes]')
         title, notes = args[0].strip(), " ".join(args[1:]).strip()
-        add(current_task(labels), title, notes)
+        task = current_task(labels)
+        if hb_workers.propose(coordinator_board(), task, title, notes):
+            print(f"Proposed {title} to the coordinator")
+            nudge_window()
+            return
+        add(task, title, notes)
         nudge_window()
         return
     if command not in REPORT_KINDS:
         fail(f"unknown command {command}; hb --help lists them")
-    text = " ".join(args).strip()
+    text = hb_workers.done_text(args, fail) if command == "done" else " ".join(args).strip()
     if not text:
         fail(f'usage: hb {command} "<text>"')
     task = current_task(labels)

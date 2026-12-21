@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check this machine's herdr-corral install and say how to fix what's missing.
+"""Check this machine's herdr-coven install and say how to fix what's missing.
 
   scripts/doctor           every check; exits 1 when something must be fixed
   scripts/doctor --before-deploy   skip the checks that only pass after scripts/deploy
@@ -18,11 +18,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from herdr_config import sql_endpoint
-
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "bin"))
+from herdr_config import machine_for_host, sql_endpoint  # noqa: E402
+
 HOME = Path.home()
-CHECKOUT = HOME / "git/herdr-corral"
+CHECKOUT = HOME / "git/herdr-coven"
 CONFIG = Path(os.environ.get("HERDR_BOARD_CONFIG", HOME / ".config/herdr-board/config.json"))
 APP_HOME = Path(os.environ.get("HERDR_APP_HOME", HOME / ".config/herdr-app"))
 LOCAL_BIN = HOME / ".local/bin"
@@ -74,9 +75,7 @@ def load_config() -> dict[str, Any]:
 
 
 def self_name(config: dict[str, Any]) -> str:
-    host = socket.gethostname()
-    names = config.get("machines") or {}
-    return names.get(host) or names.get(host.split(".")[0]) or host.split(".")[0]
+    return machine_for_host(socket.gethostname(), config.get("machines") or {})
 
 
 def board_sql(config: dict[str, Any], query: str) -> list[dict[str, Any]]:
@@ -147,7 +146,7 @@ def check_config() -> str:
         raise Problem("board.host and board.url aren't filled in", "INSTALL.md step 6 (docs/database.md)")
     host = board["host"]
     if ("://" in host and not host.startswith(("http://", "https://"))) or ("://" not in host and "/" in host):
-        raise Problem(f"board.host is {host!r}; use a bare host (ep-xxx.aws.neon.tech, pi.tailnet.ts.net:8097) or http(s)://host:port")
+        raise Problem(f"board.host is {host!r}; use a bare host (ep-xxx.aws.neon.tech, hub.tailnet.ts.net:8097) or http(s)://host:port")
     if not board["url"].startswith(("postgres://", "postgresql://")):
         raise Problem("board.url must be a postgresql:// connection string")
     name = self_name(config)
@@ -160,6 +159,8 @@ def check_config() -> str:
             raise Problem(f"hosts.{machine}.platform must be linux or macos")
         if machine != name and not host.get("ssh"):
             raise Problem(f"hosts.{machine}.ssh is missing")
+        if "slots" in host and not (isinstance(host["slots"], int) and host["slots"] > 0):
+            raise Problem(f"hosts.{machine}.slots must be a whole number above 0")
     return f"this machine is {name}; machines: {', '.join(hosts)}"
 
 
@@ -206,17 +207,44 @@ def check_board() -> str:
         applied = {row["name"] for row in board_sql(config, "select name from schema_migrations")}
     except Problem:
         applied = set()
-    pending = [f.name for f in sorted((REPO / "schema").glob("*.sql")) if f.name not in applied]
+    pending = [f.name for f in sorted((REPO / "schema").glob("[0-9]*.sql")) if f.name not in applied]
+    if not applied and board_sql(config, "select to_regclass('tasks') is not null as made")[0]["made"]:
+        raise Problem("the board has no schema_migrations rows",
+                      "scripts/migrate --baseline if it is up to date with schema/, else apply the missing files first")
     if pending:
         raise Problem(f"{len(pending)} migrations not applied (from {pending[0]})", "scripts/migrate")
     return f"reachable, {len(applied)} migrations applied"
+
+
+def check_hub() -> str | None:
+    config = load_config()
+    hub = config.get("hub")
+    if not hub:
+        return "none (optional: docs/hub.md)"
+    missing = [key for key in ("ssh", "host") if not hub.get(key)]
+    if missing:
+        raise Problem(f"hub.{' and hub.'.join(missing)} missing", "docs/hub.md")
+    settings = CONFIG.parent / "hub.toml"
+    if not settings.exists():
+        raise Problem(f"no {settings}, so scripts/deploy-hub can't run from this machine",
+                      f"cp {REPO}/hub/config.example.toml {settings} and fill it in", warn=True)
+    return f"{hub['host']}, folder ~/{hub.get('dir', 'herdr-hub')}"
+
+
+def check_hq() -> str:
+    config = load_config()
+    hq = HOME / (config.get("hq") or "git/hq")
+    if not (hq / ".git").exists():
+        raise Problem(f"no git checkout at {hq}, so coordinators start without notes",
+                      "docs/hq.md (optional)", warn=True)
+    return str(hq)
 
 
 def check_deployed() -> str:
     mod = APP_HOME / "mods/projects"
     if not (mod / "main.js").exists():
         raise Problem("the mod isn't in Herdr yet", "scripts/deploy (or scripts/deploy --local)")
-    for tool in ("hb", "hb_coordinator.py", "herdr-ask", "herdr-approve", "herdr-presence"):
+    for tool in ("hb", "hb_coordinator.py", "herdr_config.py", "herdr-ask", "herdr-approve", "herdr-presence", "herdr-resume"):
         if not (LOCAL_BIN / tool).exists():
             raise Problem(f"~/.local/bin/{tool} missing", "scripts/deploy --local")
     settings = HOME / ".claude/settings.json"
@@ -255,6 +283,8 @@ def main() -> None:
     check("machines in herdr-core", check_herdr_machines)
     check("ssh to other machines", check_ssh)
     check("board", check_board)
+    check("hub", check_hub)
+    check("coordinator notes (hq)", check_hq)
     if not before_deploy:
         check("deployed", check_deployed)
         check("window", check_layout)

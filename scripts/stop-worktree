@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Stop what a Done task left running in its worktree: every process of this user whose working
+folder is inside it, and the Docker containers named `<worktree name>-*`. Prints one JSON line.
+
+The window runs this on the task's machine once the task's session has closed. It refuses any
+path that isn't an agent worktree (`.../.claude/worktrees/<name>`).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+GRACE_SECONDS = 5.0
+DOCKER_CANDIDATES = ("/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/usr/bin/docker")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--path", required=True, help="the task's worktree")
+    parser.add_argument("--spare", action="append", default=[],
+                        help="an open task's worktree name on this machine; its containers stay")
+    return parser.parse_args()
+
+
+def is_worktree(path: Path) -> bool:
+    return path.parent.name == "worktrees" and path.parent.parent.name == ".claude" and bool(path.name)
+
+
+def inside(cwd: str, root: str) -> bool:
+    return cwd == root or cwd.startswith(root + "/")
+
+
+def linux_cwds() -> dict[int, str]:
+    uid = os.getuid()
+    cwds: dict[int, str] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            if entry.stat().st_uid != uid:
+                continue
+            cwds[int(entry.name)] = os.readlink(entry / "cwd")
+        except OSError:
+            continue
+    return cwds
+
+
+def lsof_cwds() -> dict[int, str]:
+    result = subprocess.run(["lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-F", "pn"],
+                            capture_output=True, text=True, timeout=30)
+    cwds: dict[int, str] = {}
+    pid = None
+    for line in result.stdout.splitlines():
+        if line.startswith("p"):
+            pid = int(line[1:])
+        elif line.startswith("n") and pid is not None:
+            cwds[pid] = line[1:]
+    return cwds
+
+
+def parent_of(pid: int) -> int:
+    result = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    text = result.stdout.strip()
+    return int(text) if text.isdigit() else 0
+
+
+# This script and the shell that started it must survive, wherever they run from.
+def own_lineage() -> set[int]:
+    lineage = {os.getpid()}
+    pid = os.getppid()
+    while pid > 1 and pid not in lineage:
+        lineage.add(pid)
+        pid = parent_of(pid)
+    return lineage
+
+
+def processes_inside(root: str) -> list[int]:
+    cwds = linux_cwds() if Path("/proc").is_dir() else lsof_cwds()
+    spared = own_lineage()
+    return sorted(pid for pid, cwd in cwds.items() if inside(cwd, root) and pid not in spared)
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def send(pids: list[int], sig: signal.Signals, errors: list[str]) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            continue
+        except PermissionError as error:
+            errors.append(f"pid {pid}: {error.strerror}")
+
+
+def stop_processes(pids: list[int], errors: list[str]) -> list[int]:
+    send(pids, signal.SIGTERM, errors)
+    deadline = time.monotonic() + GRACE_SECONDS
+    left = [pid for pid in pids if alive(pid)]
+    while left and time.monotonic() < deadline:
+        time.sleep(0.2)
+        left = [pid for pid in left if alive(pid)]
+    send(left, signal.SIGKILL, errors)
+    return left
+
+
+def docker_binary() -> str | None:
+    found = shutil.which("docker")
+    if found:
+        return found
+    return next((path for path in DOCKER_CANDIDATES if Path(path).exists()), None)
+
+
+# Another worktree whose name extends this one's (issue-12-foo-bar beside issue-12-foo) owns the
+# containers that start with its own name.
+def containers_of(name: str, names: list[str], others: set[str]) -> list[str]:
+    longer = [s for s in others if s.startswith(name + "-")]
+    return [c for c in names if c.startswith(name + "-") and not any(c.startswith(s + "-") for s in longer)]
+
+
+# An open task elsewhere with the same worktree name could own them too, so they wait for it.
+def remove_containers(worktree: Path, spare: list[str], errors: list[str]) -> list[str]:
+    if worktree.name in spare:
+        errors.append(f"containers kept: an open task's worktree is also named {worktree.name}")
+        return []
+    docker = docker_binary()
+    if not docker:
+        return []
+    listed = subprocess.run([docker, "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=30)
+    if listed.returncode != 0:
+        errors.append(f"docker ps: {listed.stderr.strip()}")
+        return []
+    parent = worktree.parent
+    siblings = [p.name for p in parent.iterdir() if p.is_dir() and p.name != worktree.name] if parent.is_dir() else []
+    names = containers_of(worktree.name, listed.stdout.split(), {*siblings, *spare})
+    if not names:
+        return []
+    removed = subprocess.run([docker, "rm", "-f", *names], capture_output=True, text=True, timeout=120)
+    if removed.returncode != 0:
+        errors.append(f"docker rm: {removed.stderr.strip()}")
+    return names
+
+
+def main() -> None:
+    args = parse_args()
+    worktree = Path(os.path.realpath(args.path))
+    if not is_worktree(worktree):
+        sys.exit(f"refused: {worktree} isn't an agent worktree")
+    report: dict = {"path": str(worktree), "stopped": [], "killed": [], "containers": [], "errors": []}
+    if worktree.is_dir():
+        pids = processes_inside(str(worktree))
+        report["killed"] = stop_processes(pids, report["errors"])
+        report["stopped"] = pids
+    report["containers"] = remove_containers(worktree, args.spare, report["errors"])
+    print(json.dumps(report))
+
+
+if __name__ == "__main__":
+    main()

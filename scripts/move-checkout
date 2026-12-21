@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Rename a repo's clone on this machine, keeping everything that points at the old name working.
+
+  scripts/move-checkout <old> <new> [--board]
+
+Moves ~/git/<old> to ~/git/<new> and leaves a symlink at the old path, so live sessions and an
+older deployed mod keep working until the next deploy. Repairs the clone's worktrees, moves
+~/.cache/<old> and Claude Code's transcripts for the clone and its worktrees the same way.
+--board also renames the repo on the board (subprojects.repo and name); its id stays.
+Run it again to finish a run that stopped part way, or with the names swapped to undo it. Remove the symlinks once nothing uses them.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
+import herdr_config  # noqa: E402
+
+HOME = Path.home()
+WORKTREES = ".claude/worktrees"
+
+
+def fail(message: str) -> None:
+    raise SystemExit(message)
+
+
+def move_with_link(source: Path, target: Path) -> bool:
+    """Moves source to target and links source to it. A symlink at target (an earlier move's) goes first."""
+    if target.is_symlink():
+        target.unlink()
+    if target.exists():
+        print(f"skipped {source}: {target} already exists")
+        return False
+    source.rename(target)
+    source.symlink_to(target.name if source.parent == target.parent else target)
+    print(f"moved {source} to {target}")
+    return True
+
+
+def claude_folder_name(path: Path) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def move_transcripts(old: Path, new: Path) -> None:
+    projects = HOME / ".claude/projects"
+    if not projects.is_dir():
+        return
+    old_name, new_name = claude_folder_name(old), claude_folder_name(new)
+    worktree_prefix = claude_folder_name(old / WORKTREES) + "-"
+    for folder in sorted(projects.iterdir()):
+        if folder.is_symlink() or not (folder.name == old_name or folder.name.startswith(worktree_prefix)):
+            continue
+        move_with_link(folder, projects / (new_name + folder.name[len(old_name):]))
+
+
+def repair_worktrees(clone: Path) -> None:
+    worktrees = [str(path) for path in sorted((clone / WORKTREES).glob("*")) if (path / ".git").is_file()]
+    # Without paths it fixes the links from worktrees elsewhere; with them, the ones that moved.
+    for paths in ([], worktrees) if worktrees else ([],):
+        result = subprocess.run(["git", "-C", str(clone), "worktree", "repair", *paths], capture_output=True, text=True)
+        if result.returncode != 0:
+            fail(f"git worktree repair failed: {result.stderr.strip()}")
+    print(f"repaired {len(worktrees)} worktree(s) in {clone}")
+
+
+def rename_on_board(old: str, new: str) -> None:
+    board = herdr_config.get("board") or fail("no board in the board config")
+    body = {
+        "query": "update subprojects set repo = $2, name = case when name = $1 then $2 else name end,"
+                 " updated_at = now() where repo = $1 returning id",
+        "params": [old, new],
+    }
+    request = urllib.request.Request(
+        herdr_config.sql_endpoint(board["host"]), data=json.dumps(body).encode(), method="POST",
+        headers={"Content-Type": "application/json", "Neon-Connection-String": board["url"]},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        rows = json.load(response)["rows"]
+    print(f"board: renamed {len(rows)} repo(s) from {old} to {new}")
+
+
+def main(argv: list[str]) -> None:
+    names = [arg for arg in argv if not arg.startswith("--")]
+    if len(names) != 2 or set(argv) - {*names, "--board"}:
+        fail(__doc__)
+    old_name, new_name = names
+    old, new = HOME / "git" / old_name, HOME / "git" / new_name
+    # A run that stopped part way left the link; every later step is safe to repeat.
+    already_moved = old.is_symlink() and old.resolve() == new.resolve() and (new / ".git").exists()
+    if already_moved:
+        print(f"{old} already points at {new}; carrying on")
+    elif old.is_symlink() or not (old / ".git").exists():
+        fail(f"{old} isn't a clone")
+    elif not move_with_link(old, new):
+        fail(f"nothing moved: {new} is in the way")
+    repair_worktrees(new)
+    if (HOME / ".cache" / old_name).is_dir() and not (HOME / ".cache" / old_name).is_symlink():
+        move_with_link(HOME / ".cache" / old_name, HOME / ".cache" / new_name)
+    move_transcripts(old, new)
+    if "--board" in argv:
+        rename_on_board(old_name, new_name)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -3,16 +3,17 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { props } from "herdr";
-import { data, update, createTask, removeRow, moveTask, STATUSES, STATUS_LABEL, IMPORTANCE, IMPORTANCE_LABEL } from "./store.js";
+import { data, update, createTask, moveTask, STATUSES, STATUS_LABEL, IMPORTANCE, IMPORTANCE_LABEL } from "./store.js";
 import { initDeps, saveDeps, depsField } from "./dialog-deps.js";
 import { startPopup } from "./start-guard.js";
 import { button, chip, fieldLabel, fieldFrame, close, dialogHeader } from "./controls.js";
-import { needsReview, overrideFor, waiverFields, codeReviewOn, codeOverrideFor, REVIEW_KINDS, REVIEW_KIND_LABEL, kindOf, kindParts } from "./review.js";
+import { needsReview, overrideFor, waiverFields, REVIEW_KINDS, REVIEW_KIND_LABEL } from "./review.js";
 import { waiverLine } from "./skins/review-parts.js";
 import { BASES, BASE_LABEL } from "./chain.js";
 import { initTaskHistory, taskHistorySection } from "./dialog-history.js";
 import { otherRepos, setOtherRepos } from "./task-repos.js";
 import { issueNumber, openUrl } from "./issues.js";
+import { deleteButton, deleteWarning, deleteButtons } from "./dialog-delete.js";
 
 const REPORT_LABEL = { done: "Agent's summary", ask: "Agent asks", note: "Agent's note" };
 
@@ -26,8 +27,8 @@ export function init(view, cx) {
   view.status = task?.status ?? p.status ?? "todo";
   view.importance = task?.importance ?? "normal";
   view.needsReview = needsReview(task ?? { project_id: view.projectId });
-  view.codeReview = codeReviewOn(task ?? { project_id: view.projectId });
   view.base = task?.base ?? "main";
+  view.goalId = task?.goal_id ?? p.goalId ?? null;
   initDeps(view);
   initTaskHistory(view, cx, init);
   view.title = InputState.new({ placeholder: "What needs doing", value: task?.title ?? "" });
@@ -40,6 +41,7 @@ export function init(view, cx) {
   }
   view.title.on("submit", () => save(view));
   view.keepsFocus = true;
+  view.deleting = null;
   view.title.focus();
 }
 
@@ -48,11 +50,11 @@ function save(view) {
   if (!title) return null;
   const notes = view.notes.value().trim();
   const project = projectOf(view);
-  const review = { needs_review: overrideFor(view.needsReview, project), code_review: codeOverrideFor(view.codeReview, project), ...waiverFields(title, notes, view.task?.issue_url) };
-  const fields = { title, notes, subproject_id: view.subprojectId, status: view.status, importance: view.importance, ...review, base: view.base };
+  const review = { needs_review: overrideFor(view.needsReview, project), code_review: null, ...waiverFields(title, notes, view.task?.issue_url) };
+  const fields = { title, notes, subproject_id: view.subprojectId, goal_id: view.goalId, status: view.status, importance: view.importance, ...review, base: view.base };
   const saved = view.task
     ? saveChanges(view.task, fields)
-    : createTask({ projectId: view.projectId, subprojectId: view.subprojectId, title, notes, status: view.status, importance: view.importance, review, base: view.base });
+    : createTask({ projectId: view.projectId, subprojectId: view.subprojectId, goalId: view.goalId, title, notes, status: view.status, importance: view.importance, review, base: view.base });
   saveDeps(view, saved.id);
   setOtherRepos(saved.id, view.subprojectId, view.subprojectId ? view.otherRepoIds : []);
   close();
@@ -68,27 +70,17 @@ function saveChanges(task, fields) {
 
 const projectOf = (view) => data().projects.find((p) => p.id === view.projectId) ?? null;
 
-// A waiver in the notes rules out the person's review, so only the code review is left to pick.
+// A waiver in the notes rules out the person's review, so there is nothing left to pick.
 function reviewField(view, k) {
   const { waiver_quote: quote } = waiverFields(view.title.value(), view.notes.value(), view.task?.issue_url);
-  const kinds = quote ? ["none", "code"] : REVIEW_KINDS;
-  const current = kindOf(view.needsReview && !quote, view.codeReview);
+  if (quote) return waiverLine(k, quote);
+  const current = view.needsReview ? "person" : "none";
   const pick = (kind) => (cx) => {
-    const parts = kindParts(kind);
-    if (!quote) view.needsReview = parts.person;
-    view.codeReview = parts.code;
+    view.needsReview = kind === "person";
     cx.notify();
   };
-  return v_flex().gap(8)
-    .when(Boolean(quote), (el) => el.child(waiverLine(k, quote)))
-    .child(h_flex().gap(6).flex_wrap()
-      .children(kinds.map((kind) => chip(k, `review-${kind}`, REVIEW_KIND_LABEL[kind], current === kind, pick(kind)))));
-}
-
-function findingsField(view, k) {
-  return v_flex()
-    .child(fieldLabel(k, "Code review findings"))
-    .child(div().text_size(12.5).text_color(k.ink).child(view.task.code_review_findings));
+  return h_flex().gap(6).flex_wrap()
+    .children(REVIEW_KINDS.map((kind) => chip(k, `review-${kind}`, REVIEW_KIND_LABEL[kind], current === kind, pick(kind))));
 }
 
 function pickLead(view, id) {
@@ -124,6 +116,13 @@ function issueField(view, k) {
       .child(button(k, "task-issue-open", "Open", "plain", () => openUrl(url))));
 }
 
+function goalField(view, k, goals) {
+  const pick = (id) => (cx) => { view.goalId = id; cx.notify(); };
+  return h_flex().gap(6).flex_wrap()
+    .child(chip(k, "goal-none", "None", !view.goalId, pick(null)))
+    .children(goals.map((g) => chip(k, `goal-${g.id}`, g.title, view.goalId === g.id, pick(g.id))));
+}
+
 function baseField(view, k) {
   const pick = (base) => (cx) => { view.base = base; cx.notify(); };
   return h_flex().gap(6).flex_wrap()
@@ -141,10 +140,21 @@ function startAgent(view) {
   if (saved) startPopup({ ...saved, project_id: view.projectId });
 }
 
+function dialogButtons(view, k, startable) {
+  return h_flex().pt(24).gap(8).items_center()
+    .when(Boolean(view.task), (el) => el.child(deleteButton(view, k)))
+    .child(div().flex_1())
+    .child(button(k, "task-cancel", "Cancel", "quiet", () => close()))
+    .when(view.task?.status === "review", (el) => el.child(button(k, "task-approve", "Approve", "plain", () => { moveTask(view.task.id, "done"); close(); })))
+    .when(startable, (el) => el.child(button(k, "task-start", "Save and start agent", "plain", () => startAgent(view))))
+    .child(button(k, "task-save", "Save", "primary", () => save(view)));
+}
+
 export function render(view, k) {
   const db = data();
   const project = db.projects.find((p) => p.id === view.projectId);
   const repos = db.subprojects.filter((s) => s.project_id === view.projectId);
+  const goals = (db.goals ?? []).filter((g) => g.project_id === view.projectId && (g.status === "active" || g.id === view.goalId));
   const canStart = hasUnstartedRepo(view) && view.status !== "done" && repos.length > 0;
   const hasTitle = view.title.value().trim().length > 0;
   return v_flex().id("task-dialog").p(20).gap(0)
@@ -155,7 +165,6 @@ export function render(view, k) {
       .child(fieldLabel(k, REPORT_LABEL[view.task.report_kind] ?? "Agent's note"))
       .child(div().p(12).rounded(k.radius).bg(k.panel).text_size(13).text_color(k.ink).child(TextView.markdown(`report-${view.task.id}`, view.task.report))))
     .when(Boolean(view.task?.issue_url), (el) => el.child(issueField(view, k)))
-    .when(Boolean(view.task?.code_review_findings), (el) => el.child(findingsField(view, k)))
     .child(fieldLabel(k, "Notes"))
     .child(fieldFrame(k, Textarea.new(view.notes).py(8), view.focus === "notes"))
     .when(repos.length > 0, (el) => el
@@ -164,6 +173,7 @@ export function render(view, k) {
     .when(repos.length > 1 && Boolean(view.subprojectId), (el) => el
       .child(fieldLabel(k, "Also in"))
       .child(otherReposField(view, k, repos)))
+    .when(goals.length > 0, (el) => el.child(fieldLabel(k, "Goal")).child(goalField(view, k, goals)))
     .child(fieldLabel(k, "Importance"))
     .child(h_flex().gap(6).flex_wrap()
       .children(IMPORTANCE.map((level) => chip(k, `importance-${level}`, IMPORTANCE_LABEL[level], view.importance === level, (cx) => { view.importance = level; cx.notify(); }, k.importance[level]))))
@@ -177,12 +187,7 @@ export function render(view, k) {
     .child(fieldLabel(k, "Column"))
     .child(h_flex().gap(6).flex_wrap()
       .children(STATUSES.map((s) => chip(k, `status-${s}`, STATUS_LABEL[s], view.status === s, (cx) => { view.status = s; cx.notify(); }, k.columns[s]))))
-    .child(h_flex().pt(24).gap(8).items_center()
-      .when(Boolean(view.task), (el) => el.child(button(k, "task-delete", "Delete", "danger", () => { removeRow("tasks", view.task.id); close(); })))
-      .child(div().flex_1())
-      .child(button(k, "task-cancel", "Cancel", "quiet", () => close()))
-      .when(view.task?.status === "review", (el) => el.child(button(k, "task-approve", "Approve", "plain", () => { moveTask(view.task.id, "done"); close(); })))
-      .when(canStart && hasTitle, (el) => el.child(button(k, "task-start", "Save and start agent", "plain", () => startAgent(view))))
-      .child(button(k, "task-save", "Save", "primary", () => save(view))))
+    .when(Boolean(view.deleting), (el) => el.child(deleteWarning(view, k)).child(deleteButtons(view, k)))
+    .when(!view.deleting, (el) => el.child(dialogButtons(view, k, canStart && hasTitle)))
     .when(Boolean(view.task), (el) => el.child(taskHistorySection(view, k)));
 }

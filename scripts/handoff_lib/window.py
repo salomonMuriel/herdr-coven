@@ -31,9 +31,10 @@ def repo_space(machine: str, repo: str) -> str | None:
     return None
 
 
-def open_tab(machine: str, repo: str, folder: str, name: str, argv: list[str], message: str) -> str:
-    """Starts argv in a new tab on that machine and returns the tab's canonical id."""
-    launch = ["--folder", folder, "--argv", json.dumps(argv), "--task", message]
+def open_tab(machine: str, repo: str, folder: str, name: str, argv: list[str], message: str, focus: bool) -> str:
+    """Starts argv in a new tab on that machine and returns the tab's canonical id. Without
+    focus the tab opens behind what the window shows."""
+    launch = ["--folder", folder, "--argv", json.dumps(argv), "--task", message, *([] if focus else ["--focus", "false"])]
     space = repo_space(machine, repo)
     if space:
         made = herdr_do("tab.new", "--space", space, "--name", name, *launch)

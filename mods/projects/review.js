@@ -1,51 +1,42 @@
-// Who checks a task before it counts as done (the person, a Claude code review, both or
-// neither), and what its agent is told. Projects pick a mode; a task can override it, and a
-// waiver in the person's own notes turns the person's review off.
+// Who checks a task before it counts as done (the person or nobody), and what its agent is
+// told. Projects pick a mode; a task can override it, and a waiver in the person's own notes
+// turns the person's review off. A project or task still set to code review gets the person's.
 import { data, update } from "./store.js";
 
 export const REVIEW_MODES = ["every", "free", "per_task"];
-export const REVIEW_MODE_LABEL = { every: "Review every task", free: "Free reign", per_task: "Choose per task" };
 
 export const reviewModeOf = (project) => (REVIEW_MODES.includes(project?.review_mode) ? project.review_mode : "every");
 
 const projectOf = (task) => data().projects.find((p) => p.id === task?.project_id) ?? null;
 
-const modeDefault = (mode) => mode !== "free";
+const projectDefault = (project) => reviewModeOf(project) !== "free" || project?.code_review === true;
 
 export function needsReview(task, project = projectOf(task)) {
   if (task?.review_waived) return false;
   if (typeof task?.needs_review === "boolean") return task.needs_review;
-  return modeDefault(reviewModeOf(project));
+  if (typeof task?.code_review === "boolean") return task.code_review || reviewModeOf(project) !== "free";
+  return projectDefault(project);
 }
 
-// A choice that matches the project's mode is stored as no override, so it follows later mode changes.
+// A choice that matches the project's default is stored as no override, so it follows later mode changes.
 export function overrideFor(on, project) {
-  return on === modeDefault(reviewModeOf(project)) ? null : on;
+  return on === projectDefault(project) ? null : on;
 }
 
-export function codeReviewOn(task, project = projectOf(task)) {
-  if (typeof task?.code_review === "boolean") return task.code_review;
-  return project?.code_review === true;
-}
+export const REVIEW_KINDS = ["none", "person"];
+export const REVIEW_KIND_LABEL = { none: "None", person: "Your review" };
 
-export const codeOverrideFor = (on, project) => (on === (project?.code_review === true) ? null : on);
-
-export const REVIEW_KINDS = ["none", "code", "person", "both"];
-export const REVIEW_KIND_LABEL = { none: "None", code: "Code review", person: "Your review", both: "Both" };
-export const kindOf = (person, code) => (person ? (code ? "both" : "person") : code ? "code" : "none");
-export const kindParts = (kind) => ({ person: kind === "person" || kind === "both", code: kind === "code" || kind === "both" });
-
-// A project's choice is one of the four kinds, or per_task, where each card picks.
-export const projectKindOf = (project) => (reviewModeOf(project) === "per_task" ? "per_task" : kindOf(reviewModeOf(project) === "every", project?.code_review === true));
+// A project's choice is one of the kinds, or per_task, where each card picks.
+export const projectKindOf = (project) => (reviewModeOf(project) === "per_task" ? "per_task" : projectDefault(project) ? "person" : "none");
 
 export function projectReviewFields(kind) {
   if (kind === "per_task") return { review_mode: "per_task", code_review: false };
-  const { person, code } = kindParts(kind);
-  return { review_mode: person ? "every" : "free", code_review: code };
+  return { review_mode: kind === "person" ? "every" : "free", code_review: false };
 }
 
+// Clears a leftover code_review too, which would otherwise outvote a choice stored as no override.
 export function setNeedsReview(task, on) {
-  return update("tasks", task.id, { needs_review: overrideFor(on, projectOf(task)) });
+  return update("tasks", task.id, { needs_review: overrideFor(on, projectOf(task)), code_review: null });
 }
 
 const PERMISSION = /\b(just|go ahead and|feel free to|you can|you may|ok to|okay to|allowed to)\s+(\w+\s+){0,2}?(deploy|ship|release|push|merge)\b/i;
@@ -80,25 +71,15 @@ export function waiverFields(title, notes, issueUrl = null) {
 
 const GATED = "hb done moves the card to Review for me to check, so done means waiting for review, not deployed: don't deploy, push to main or run production migrations, and use hb ask if the task seems to need one of those.";
 const FREE = "hb done moves the card straight to Done, so finish the whole job within this task: merge your branch into main and push it. Don't run a deploy unless I ask you to (working on deploy code is fine); I deploy from main.";
-const CODE_FIRST = "hb done first starts a code review of your branch against main, so commit your work before it and don't merge yet. Findings come back to you here as a message: fix each one, commit, and run hb done again.";
-const CODE_GATED = `${CODE_FIRST} Once the review passes the card moves to Review for me to check. Don't deploy, push to main or run production migrations, and use hb ask if the task seems to need one of those.`;
-const CODE_FREE = `${CODE_FIRST} When the review passes you're told to merge: then merge your branch into main, push it, and run hb done once more, which moves the card to Done. Don't deploy unless I ask you to; I deploy from main.`;
 
 function modeLine(task, project) {
   if (task.review_waived) return `Review: waived for this task ("${task.waiver_quote}").`;
   const mode = reviewModeOf(project);
-  if (typeof task.needs_review === "boolean" || mode === "per_task") return `Review: ${needsReview(task, project) ? "I review this task" : "off for this task"}.`;
-  return mode === "free" ? "Review: free reign on this project, no review from me." : "Review: I review every task on this project.";
-}
-
-function rule(task, project) {
-  const person = needsReview(task, project);
-  if (!codeReviewOn(task, project)) return person ? GATED : FREE;
-  return person ? CODE_GATED : CODE_FREE;
+  if (typeof task.needs_review === "boolean" || mode === "per_task" || typeof task.code_review === "boolean") return `Review: ${needsReview(task, project) ? "I review this task" : "off for this task"}.`;
+  return projectDefault(project) ? "Review: I review every task on this project." : "Review: free reign on this project, no review from me.";
 }
 
 // The first message's last lines: the mode, and what hb done means under it.
 export function reviewNote(task, project = projectOf(task)) {
-  const code = codeReviewOn(task, project) ? " Code review: on." : "";
-  return `${modeLine(task, project)}${code} ${rule(task, project)} Stop after hb done.`;
+  return `${modeLine(task, project)} ${needsReview(task, project) ? GATED : FREE} Stop after hb done.`;
 }

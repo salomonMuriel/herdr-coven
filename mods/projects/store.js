@@ -1,7 +1,9 @@
-// The board's data lives in Postgres on the Pi; every mod copy reads the last pull from shared state,
+// The board's data lives in Postgres on the hub; every mod copy reads the last pull from shared state,
 // which also persists it, so the window starts with what it knew before.
 import { shared, setShared, notify, props } from "herdr";
 import { transaction, loadConfig } from "./db.js";
+import { PROPOSAL_PREFIX } from "./coordinator-events.js";
+import { refreshNotifyMode } from "./notify-mode.js";
 
 const DATA_KEY = "projects.db";
 const SYNC_KEY = "projects.sync";
@@ -18,7 +20,7 @@ export const KIND_LABEL = { company: "Companies", client: "Clients", side: "Side
 // An archived project's repos, tasks and runs stay out, so its sessions read as unsorted.
 const LIVE_PROJECT = "project_id in (select id from projects where not archived)";
 
-const EMPTY = { projects: [], subprojects: [], tasks: [], deps: [], runs: [], taskRepos: [], picks: [], coordinators: [] };
+const EMPTY = { projects: [], subprojects: [], tasks: [], deps: [], runs: [], taskRepos: [], picks: [], coordinators: [], goals: [] };
 
 export function data() {
   return shared(DATA_KEY) ?? EMPTY;
@@ -49,6 +51,7 @@ export async function pull() {
     do {
       startedAt = Date.now();
       setShared(DATA_KEY, await fetchBoard());
+      await refreshNotifyMode();
     } while (pullRequestedAt() >= startedAt);
     setShared(SYNC_KEY, { at: Date.now(), error: null, busy: false });
   } catch (error) {
@@ -57,21 +60,29 @@ export async function pull() {
 }
 
 async function fetchBoard() {
-  const [projects, subprojects, tasks, deps, runs, taskRepos, picks, coordinators] = await transaction([
+  const [projects, subprojects, tasks, deps, runs, taskRepos, picks, coordinators, goals, proposals] = await transaction([
     ["select id, name, kind, color, icon, position, archived, review_mode, code_review from projects where not archived order by position, name"],
     [`select id, project_id, name, repo, paths, position from subprojects where ${LIVE_PROJECT} order by position, name`],
-    [`select id, project_id, subproject_id, title, notes, status, importance, position, tab, machine, report, report_kind, needs_review, review_waived, waiver_quote, base, branch, cleanup, cleanup_kind, code_review, code_review_state, code_review_round, code_review_open, code_review_findings, issue_url, issue_commented_at is not null as issue_commented, extract(epoch from code_review_at) * 1000 as code_review_at, extract(epoch from reported_at) * 1000 as reported_at, extract(epoch from updated_at) * 1000 as updated, extract(epoch from done_at) * 1000 as done_at from tasks where ${LIVE_PROJECT} and (status <> 'done' or done_at > now() - interval '30 days') order by position`],
+    [`select id, project_id, subproject_id, goal_id, kind, title, notes, status, importance, position, tab, machine, report, report_kind, needs_review, review_waived, waiver_quote, base, branch, cleanup, cleanup_kind, code_review, accepted_at is not null as accepted, issue_url, issue_commented_at is not null as issue_commented, (status = 'doing' and ${runStarted("tasks")}) as run_started, extract(epoch from reported_at) * 1000 as reported_at, extract(epoch from updated_at) * 1000 as updated, extract(epoch from done_at) * 1000 as done_at from tasks where ${LIVE_PROJECT} and (status <> 'done' or done_at > now() - interval '30 days') order by position`],
     ["select task_id, depends_on from task_deps"],
-    [`select id, project_id, root_task_id, task_ids, machine, agent, review_mode, permission_mode, status, started_by, extract(epoch from started_at) * 1000 as started_at from runs where status = 'active' and ${LIVE_PROJECT} order by started_at`],
+    // runs.model through to_jsonb, so the board still loads where schema/0023 isn't applied yet.
+    [`select id, project_id, root_task_id, task_ids, machine, agent, review_mode, permission_mode, to_jsonb(runs)->>'model' as model, status, started_by, extract(epoch from started_at) * 1000 as started_at from runs where status = 'active' and ${LIVE_PROJECT} order by started_at`],
     [`select r.task_id, r.subproject_id, r.tab, r.machine, r.branch, r.cleanup, r.cleanup_kind, r.position from task_repos r join tasks t on t.id = r.task_id where t.${LIVE_PROJECT} and (t.status <> 'done' or t.done_at > now() - interval '30 days') order by r.position`],
     ["select day::text as day, task_id, position from today_picks where day > current_date - 3 order by day, position"],
     [`select project_id, machine, tab, note from coordinators where ${LIVE_PROJECT}`],
+    [`select id, project_id, title, notes, status, position, extract(epoch from done_at) * 1000 as done_at from goals where ${LIVE_PROJECT} and (status = 'active' or done_at > now() - interval '30 days') order by position, created_at`],
+    [`select id, task_id, project_id, title, after->>'text' as text from task_events where kind = 'report' and at > now() - interval '1 day' and after->>'text' like $1 || '%' and ${LIVE_PROJECT} order by id`, [PROPOSAL_PREFIX]],
   ]);
-  return { projects, subprojects, tasks: tasks.map(normalizeTask), deps, runs, taskRepos, picks, coordinators };
+  return { projects, subprojects, tasks: tasks.map(normalizeTask), deps, runs, taskRepos, picks, coordinators, proposals, goals: goals.map((g) => ({ ...g, position: Number(g.position), done_at: g.done_at ? Number(g.done_at) : null })) };
 }
 
+// Whether a run started the task: its last move out of To do was a run's claim. Hand starts,
+// work items (inserted In progress) and later moves such as Review back to In progress don't change it.
+export const runStarted = (alias) => `coalesce((select e.actor from task_events e where e.task_id = ${alias}.id and e.kind = 'moved'
+  and e.before->>'status' = 'todo' and e.after->>'status' = 'doing' order by e.at desc limit 1) = 'run', false)`;
+
 function normalizeTask(task) {
-  return { ...task, updated: Number(task.updated), code_review_at: task.code_review_at ? Number(task.code_review_at) : null, code_review_round: Number(task.code_review_round ?? 0), code_review_open: task.code_review_open == null ? null : Number(task.code_review_open), done_at: task.done_at ? Number(task.done_at) : null, reported_at: task.reported_at ? Number(task.reported_at) : null, position: Number(task.position) };
+  return { ...task, updated: Number(task.updated), done_at: task.done_at ? Number(task.done_at) : null, reported_at: task.reported_at ? Number(task.reported_at) : null, position: Number(task.position) };
 }
 
 export function patchLocal(table, id, patch) {
@@ -123,12 +134,14 @@ export async function runQueuedWrites() {
 const COLUMNS = {
   projects: ["name", "kind", "color", "icon", "position", "archived", "review_mode", "code_review"],
   subprojects: ["name", "repo", "paths", "position", "project_id"],
-  tasks: ["title", "notes", "status", "importance", "position", "tab", "machine", "subproject_id", "project_id", "needs_review", "review_waived", "waiver_quote", "base", "branch", "cleanup", "cleanup_kind", "code_review", "code_review_state", "code_review_round", "code_review_open", "code_review_findings"],
+  goals: ["title", "notes", "status", "position"],
+  tasks: ["goal_id", "title", "notes", "status", "importance", "position", "tab", "machine", "subproject_id", "project_id", "needs_review", "review_waived", "waiver_quote", "base", "branch", "cleanup", "cleanup_kind", "code_review", "code_review_state"],
 };
 
 function updateQuery(table, id, patch) {
   const keys = Object.keys(patch).filter((key) => COLUMNS[table].includes(key));
   const sets = keys.map((key, i) => `${key} = $${i + 2}${key === "paths" ? "::jsonb" : ""}`);
+  if (table === "goals" && "status" in patch) sets.push(`done_at = case when $${keys.indexOf("status") + 2} = 'done' then coalesce(done_at, now()) end`);
   if (table === "tasks" && "status" in patch) {
     const status = `$${keys.indexOf("status") + 2}`;
     sets.push(`done_at = case when ${status} = 'done' then coalesce(done_at, now()) else null end`);
@@ -151,6 +164,14 @@ export function setReport(taskId, report, kind, actor = "person") {
   return write("save the card", [["update tasks set report = $2, report_kind = $3, reported_at = now(), updated_at = now() where id = $1", [taskId, report, kind]]], actor);
 }
 
+export function createGoal({ projectId, title, notes = "" }) {
+  const siblings = data().goals.filter((g) => g.project_id === projectId);
+  const row = { id: newId(), project_id: projectId, title, notes, status: "active", position: siblings.length ? Math.max(...siblings.map((g) => g.position)) + 1 : 0, done_at: null };
+  insertLocal("goals", row);
+  write("add the goal", [["insert into goals (id, project_id, title, notes, position) values ($1, $2, $3, $4, $5)", [row.id, projectId, title, notes, row.position]]]);
+  return row;
+}
+
 export function createProject({ name, kind = "company", color, icon = null, review_mode = "every", code_review = false }) {
   const row = { id: newId(), name, kind, color, icon, review_mode, code_review, position: data().projects.length, archived: false };
   insertLocal("projects", row);
@@ -166,19 +187,19 @@ export function createSubproject({ projectId, name, repo, paths = {} }) {
   return row;
 }
 
-export function removeRow(table, id) {
+export function removeRow(table, id, actor = "person") {
   removeLocal(table, id);
-  return write("delete it", [[`delete from ${table} where id = $1`, [id]]]);
+  return write("delete it", [[`delete from ${table} where id = $1`, [id]]], actor);
 }
 
 // An issue already imported into the project leaves the insert a no-op.
-export function createTask({ projectId, subprojectId = null, title, notes = "", status = "todo", importance = "normal", tab = null, machine = null, review = {}, base = "main", issueUrl = null }) {
+export function createTask({ projectId, subprojectId = null, goalId = null, title, notes = "", status = "todo", importance = "normal", tab = null, machine = null, review = {}, base = "main", issueUrl = null }) {
   const column = data().tasks.filter((t) => t.project_id === projectId && t.status === status);
   const position = column.length ? Math.min(...column.map((t) => t.position)) - 1 : 0;
   const { needs_review = null, review_waived = false, waiver_quote = null, code_review = null } = review;
-  const row = { id: newId(), project_id: projectId, subproject_id: subprojectId, title, notes, status, importance, position, tab, machine, needs_review, review_waived, waiver_quote, code_review, code_review_state: null, code_review_round: 0, base, branch: null, issue_url: issueUrl, issue_commented: false, updated: Date.now(), done_at: null };
+  const row = { id: newId(), project_id: projectId, subproject_id: subprojectId, goal_id: goalId, kind: "task", title, notes, status, importance, position, tab, machine, needs_review, review_waived, waiver_quote, code_review, base, branch: null, issue_url: issueUrl, issue_commented: false, updated: Date.now(), done_at: null };
   insertLocal("tasks", row);
-  write("create the task", [["insert into tasks (id, project_id, subproject_id, title, notes, status, importance, position, tab, machine, needs_review, review_waived, waiver_quote, base, code_review, issue_url) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) on conflict (project_id, issue_url) where issue_url is not null do nothing", [row.id, projectId, subprojectId, title, notes, status, importance, position, tab, machine, needs_review, review_waived, waiver_quote, base, code_review, issueUrl]]]);
+  write("create the task", [["insert into tasks (id, project_id, subproject_id, title, notes, status, importance, position, tab, machine, needs_review, review_waived, waiver_quote, base, code_review, issue_url, goal_id) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) on conflict (project_id, issue_url) where issue_url is not null do nothing", [row.id, projectId, subprojectId, title, notes, status, importance, position, tab, machine, needs_review, review_waived, waiver_quote, base, code_review, issueUrl, goalId]]]);
   return row;
 }
 

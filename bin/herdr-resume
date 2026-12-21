@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""herdr-resume: Claude Code hooks that note on the Herdr terminal which conversation it holds.
+
+  herdr-resume record   SessionStart: sets herdr.claude-session=<id> and clears
+                        herdr.claude-resumed
+  herdr-resume forget   SessionEnd: removes herdr.claude-session, unless the session ended
+                        to make way for another (/clear, /resume)
+
+A power cut or crash skips SessionEnd, so the label outlives the program, and the window
+(mods/projects/resume.js) resumes the conversation when the terminal comes back as a shell.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+SESSION_LABEL = "herdr.claude-session"
+RESUMED_LABEL = "herdr.claude-resumed"
+# Reasons that come with a new SessionStart in the same terminal.
+REPLACED_REASONS = {"clear", "resume"}
+
+
+def hc_path() -> Optional[str]:
+    found = shutil.which("hc")
+    if found:
+        return found
+    fallback = Path.home() / ".local/bin/hc"
+    return str(fallback) if fallback.exists() else None
+
+
+def hc(*args: str) -> str:
+    hc_binary = hc_path()
+    if not hc_binary:
+        sys.exit("herdr-resume: hc not found")
+    result = subprocess.run([hc_binary, *args], capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        sys.exit(f"herdr-resume: hc {args[0]} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
+def current_session(terminal: str) -> Optional[str]:
+    info = json.loads(hc("get", terminal, "--json") or "{}")
+    return (info.get("labels") or {}).get(SESSION_LABEL)
+
+
+def record(terminal: str, hook: dict) -> None:
+    session_id = hook.get("session_id")
+    if not session_id:
+        return
+    hc("label", terminal, f"{SESSION_LABEL}={session_id}", f"{RESUMED_LABEL}=")
+
+
+# Only the session that ended loses the label, whatever order the hooks of a /clear run in.
+def forget(terminal: str, hook: dict) -> None:
+    if hook.get("reason") in REPLACED_REASONS:
+        return
+    session_id = hook.get("session_id")
+    if session_id and current_session(terminal) == session_id:
+        hc("label", terminal, f"{SESSION_LABEL}=")
+
+
+def main() -> None:
+    actions = {"record": record, "forget": forget}
+    if len(sys.argv) != 2 or sys.argv[1] not in actions:
+        sys.exit("usage: herdr-resume record|forget")
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if not terminal:
+        return
+    try:
+        hook = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        sys.exit("herdr-resume: hook input isn't JSON")
+    actions[sys.argv[1]](terminal, hook)
+
+
+if __name__ == "__main__":
+    main()

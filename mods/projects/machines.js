@@ -23,7 +23,7 @@ export async function refreshMachines() {
     }
   }
   const slots = Object.fromEntries(Object.entries(config.hosts ?? {}).filter(([, h]) => h?.slots).map(([n, h]) => [n, h.slots]));
-  setShared(KEY, { self: config.self, labels: config.labels ?? {}, homes, names: [config.self, ...remotes], slots });
+  setShared(KEY, { self: config.self, labels: config.labels ?? {}, homes, names: [config.self, ...remotes], slots, hq: config.hq });
 }
 
 export const self = () => machineInfo().self;

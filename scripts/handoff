@@ -5,7 +5,7 @@
 # ///
 """Move a running session to the other machine.
 
-  scripts/handoff <terminal> <machine> [--summary] [--keep-source] [--repo <path>]
+  scripts/handoff <terminal> <machine> [--summary] [--keep-source] [--repo <path>] [--background]
 
 Claude Code moves with its conversation: it is stopped at a turn boundary, its transcript is
 copied to the target and resumed there with `claude --resume`. Any other agent (or Claude with
@@ -14,7 +14,8 @@ worktree's uncommitted work is committed to handoff/<name>, carried in a git bun
 out on the target as the same branch, the card points at the new tab and the old tab closes.
 
 Run it on a machine with a Herdr window; the window opens the new tab. --repo is the repo's main
-checkout on the target when it isn't at the same place under the home folder.
+checkout on the target when it isn't at the same place under the home folder. --background opens
+the new tab behind what the window shows, for a move the person didn't start.
 """
 import argparse
 import fcntl
@@ -23,12 +24,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 
 from handoff_lib import board, terminal  # noqa: E402
 from handoff_lib.machines import HandoffError, known_machines, label  # noqa: E402
 from handoff_lib.move import move, say  # noqa: E402
 
-LOCK_DIR = Path.home() / ".cache/herdr-corral"
+LOCK_DIR = Path.home() / ".cache/herdr-coven"
 
 
 def parse_args() -> argparse.Namespace:
@@ -38,6 +40,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--summary", action="store_true", help="a fresh agent from a handoff summary, even for Claude Code")
     parser.add_argument("--keep-source", action="store_true", help="leave the source worktree in place")
     parser.add_argument("--repo", help="the repo's main checkout on the target")
+    parser.add_argument("--background", action="store_true", help="open the new tab behind what the window shows")
     return parser.parse_args()
 
 
@@ -63,7 +66,7 @@ def main() -> int:
         print(f"handoff: {args.terminal} is already moving", file=sys.stderr)
         return 1
     try:
-        move(args.terminal, args.machine, args.summary, args.keep_source, args.repo)
+        move(args.terminal, args.machine, args.summary, args.keep_source, args.repo, focus=not args.background)
     except HandoffError as error:
         say(f"Move failed: {error}")
         report_failure(args.terminal, args.machine, error)

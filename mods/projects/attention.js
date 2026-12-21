@@ -1,13 +1,21 @@
 // Whether an agent sits at its prompt waiting for the person. Herdr's "done" only covers
 // finishes nobody watched, so this reads the core's turn counter, which goes up every
 // time the agent stops working.
-import { terminals } from "herdr";
+import { terminals, agents } from "herdr";
+import { withStatusTimes } from "./status-times.js";
 
 // A fresh agent sits idle briefly before its launch task starts it working.
 const STARTUP_QUIET_MS = 15000;
 
+const statusSeen = new Map();
+
+// Each with status_ms set: when its agent's status last changed (status-times.js).
+export function timedTerminals() {
+  return withStatusTimes(terminals(), agents(), statusSeen);
+}
+
 export function terminalsByAddress() {
-  return new Map(terminals().map((terminal) => [terminal.address, terminal]));
+  return new Map(timedTerminals().map((terminal) => [terminal.address, terminal]));
 }
 
 export function waitingOnYou(terminal, now = Date.now()) {

@@ -1,5 +1,5 @@
 #!/bin/sh
-# What the Pi runs over ssh each night. A non-interactive ssh shell lacks the PATH that puts
+# What the hub runs over ssh each night. A non-interactive ssh shell lacks the PATH that puts
 # uv in ~/.local/bin and neonctl under nvm, so this adds them before running the cleanup.
 PATH="$HOME/.local/bin:$PATH"
 if ! command -v neonctl >/dev/null 2>&1; then

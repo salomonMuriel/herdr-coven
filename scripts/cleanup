@@ -6,7 +6,7 @@
 """List agent worktrees on both machines and Neon branches, and remove the safe ones you pick.
 
 Dry run by default. --apply asks which of the numbered (safe) items to remove. --auto removes
-every safe item without asking and records what is left to review on the board; the Pi runs
+every safe item without asking and records what is left to review on the board; the hub runs
 it nightly through scripts/nightly-cleanup.
 """
 import argparse
@@ -52,7 +52,7 @@ def scan_all(should_fetch: bool, skipped: dict[str, str]) -> list[Worktree]:
 
 def neon_branches(skipped: dict[str, str]) -> list[NeonBranch]:
     if not neon.available():
-        skip(skipped, "neon", neon.UNCONFIGURED)
+        skip(skipped, "neon", "neonctl not found")
         return []
     try:
         return neon.all_branches()

@@ -11,6 +11,7 @@ import { startPopup } from "../start-guard.js";
 import { versionState, shortSha, retryCatchUp } from "../version.js";
 import { machineLabel } from "../machines.js";
 import { quotaLabel } from "./state-parts.js";
+import { notifyMode, setNotifyMode, NOTIFY_LABEL, EVERYTHING, COORDINATORS } from "../notify-mode.js";
 import { stop, pill } from "../controls.js";
 import { PROJECT_DIALOG, START_POPUP, SESSION_POPUP, LINK_POPUP, ASSIGN_DIALOG } from "../overlay-sizes.js";
 
@@ -68,6 +69,19 @@ export function syncLine(k) {
     .when(Boolean(quota), (el) => el.child(quota))
     .when(Boolean(version), (el) => el.child(version))
     .child(iconButton(k, "settings", "settings", "Settings", () => run("app.settings")));
+}
+
+// Two choices, so the chip shows the current one and a click switches to the other.
+export function notifyLine(k) {
+  const mode = notifyMode();
+  const other = mode === EVERYTHING ? COORDINATORS : EVERYTHING;
+  return h_flex().h(28).flex_none().px(12).gap(8).items_center().border_t(1).border_color(k.line).text_size(11.5).text_color(k.faint)
+    .child(div().flex_none().child("Notify me for"))
+    .child(div().id("notify-mode").min_w(0).truncate().px(7).h(20).flex().items_center().rounded(4).bg(k.line)
+      .text_color(mode === EVERYTHING ? k.ink : k.raw.orange).cursor_pointer().hover((s) => s.text_color(k.ink))
+      .tooltip(`Switch to ${NOTIFY_LABEL[other]}`)
+      .on_click(() => { setNotifyMode(other); })
+      .child(NOTIFY_LABEL[mode]));
 }
 
 function versionLabel(k) {

@@ -1,12 +1,12 @@
-# The board's optional standby on one of your machines, set up by scripts/deploy-standby. It streams from
-# herdr-db on the Pi; scripts/board-failover promotes it when the Pi is gone.
+# The board's standby, set up by scripts/deploy-standby. It streams from
+# herdr-db on the hub; scripts/board-failover promotes it when the hub is gone.
 services:
   herdr-db-standby:
     image: postgres:18
     container_name: herdr-db-standby
     restart: unless-stopped
     mem_limit: 256m
-    # Host networking so it reaches the Pi by its tailnet name.
+    # Host networking so it reaches the hub by its tailnet name.
     network_mode: host
     env_file: ./data/db.env
     environment:
@@ -14,7 +14,7 @@ services:
       POSTGRES_DB: herdr
       # The server and `docker exec … psql` both default to PGPORT.
       PGPORT: "5440"
-    # The Pi's settings, so a promoted standby can serve a rebuilt Pi in turn.
+    # The hub's settings, so a promoted standby can serve a rebuilt hub in turn.
     command: >-
       postgres -c listen_addresses=127.0.0.1 -c timezone=UTC
       -c shared_buffers=32MB -c wal_level=replica -c max_slot_wal_keep_size=2GB
@@ -23,14 +23,14 @@ services:
 
   # Read-only while the database is a standby; writes work once it's promoted.
   herdr-sql:
-    build: ../pi
+    build: ../hub
     image: herdr-standby/sql:local
     container_name: herdr-sql
     restart: unless-stopped
     mem_limit: 128m
     network_mode: host
     env_file: ./data/db.env
-    command: ["python", "-m", "herdr_pi.sql_gateway"]
+    command: ["python", "-m", "herdr_hub.sql_gateway"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8097/health', timeout=4)"]
       interval: 60s

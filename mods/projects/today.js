@@ -1,5 +1,5 @@
 // What the Today view lists across projects. Tasks and sessions come from the last pull; when
-// each project was last touched, the changes since the person left and the Pi's last digest
+// each project was last touched, the changes since the person left and the hub's last digest
 // are read when the view opens and again after each pull while it shows.
 import { transaction } from "./db.js";
 import { data, syncState, IMPORTANCE } from "./store.js";

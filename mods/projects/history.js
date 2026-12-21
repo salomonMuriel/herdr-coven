@@ -1,4 +1,4 @@
-// Task history from task_events (schema/0001_board.sql): who moved, started, reported on or edited a
+// Task history from task_events (schema/0013): who moved, started, reported on or edited a
 // task and when, and putting a change back. A change can be undone while the task still
 // holds what it set; a deleted task comes back with its dependencies.
 import { sql } from "./db.js";
@@ -90,18 +90,17 @@ const timestamp = (value) => (value ? Date.parse(value) : null);
 
 // The stored row in the shape a pull gives, so the board shows it before the queued write runs.
 function restoredTask(row) {
-  const tabTaken = data().tasks.some((t) => t.tab && t.tab === row.tab);
-  return { ...row, tab: tabTaken ? null : row.tab, position: Number(row.position), updated: Date.now(), done_at: timestamp(row.done_at), reported_at: timestamp(row.reported_at), code_review_at: timestamp(row.code_review_at), issue_commented: Boolean(row.issue_commented_at) };
+  return { ...row, tab: null, position: Number(row.position), updated: Date.now(), done_at: timestamp(row.done_at), reported_at: timestamp(row.reported_at), issue_commented: Boolean(row.issue_commented_at) };
 }
 
-// The old session link stays only when no other task took that tab since.
+// Deleting closed the task's sessions, so it comes back without one.
 function restore(event) {
   const { row, waits_on: waitsOn = [], blocks = [] } = event.before;
   setLocal("tasks", [...data().tasks, restoredTask(row)]);
   return write("restore the task", [
     ["select set_config('herdr.restoring', $1, true)", [row.id]],
     ["insert into tasks select * from jsonb_populate_record(null::tasks, $1::jsonb) on conflict (id) do nothing", [row]],
-    ["update tasks set tab = null where id = $1 and exists (select 1 from tasks o where o.tab = tasks.tab and o.id <> tasks.id)", [row.id]],
+    ["update tasks set tab = null where id = $1", [row.id]],
     ["insert into task_deps (task_id, depends_on) select $1, d from jsonb_array_elements_text($2::jsonb) d where exists (select 1 from tasks where id = d) on conflict do nothing", [row.id, waitsOn]],
     ["insert into task_deps (task_id, depends_on) select b, $1 from jsonb_array_elements_text($2::jsonb) b where exists (select 1 from tasks where id = b) on conflict do nothing", [row.id, blocks]],
   ]);

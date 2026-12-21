@@ -1,24 +1,30 @@
 // Herdr refuses tab commands while the tab's machine is offline, so a close picked then
 // hides the session at once and runs when that machine answers again.
 import { shared, setShared, machines, spaces, run } from "herdr";
-import { self } from "./machines.js";
+import { self, canonical } from "./machines.js";
 
 const KEY = "projects.pendingCloses";
 
 const pendingCloses = () => shared(KEY) ?? [];
 
-function reachable(machine) {
+export function reachable(machine) {
   if (machine === self()) return true;
   return machines().find((m) => m.name === machine)?.layout === "ready";
 }
 
 export const isClosing = (tabId) => pendingCloses().some((p) => p.tabId === tabId);
 
+export const queuedClose = (tab) => pendingCloses().find((p) => canonical(p.tabId) === tab) ?? null;
+
 export function closeSession(session) {
   if (reachable(session.machine)) {
     run("tab.close", { id: session.tabId });
     return;
   }
+  queueClose(session);
+}
+
+export function queueClose(session) {
   if (isClosing(session.tabId)) return;
   setShared(KEY, [...pendingCloses(), { tabId: session.tabId, machine: session.machine }]);
 }

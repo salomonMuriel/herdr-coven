@@ -4,11 +4,12 @@ import { v_flex, h_flex } from "gpui-base";
 import { selectSession, showBoard } from "../../actions.js";
 import { KIND_LABEL, KINDS } from "../../store.js";
 import { machineLabel } from "../../machines.js";
-import { icon, programIcon } from "../../controls.js";
+import { icon, programIcon, tintedAction } from "../../controls.js";
 import { markShown } from "../../state-line.js";
 import { hasStateLine, stateLine } from "../state-parts.js";
 import { statusMark, sessionMark, iconButton, age, openProject, openStart, openSessionMenu, openLinkMenu, openAssign, sectionLabel, projectMark } from "../parts.js";
 import { startCoordinator } from "../../coordinator.js";
+import { coordinatorMark, coordinatorProject } from "../coordinator-look.js";
 import { pressSession, hoverProject, dropOnProject, isDraggingSession, isDropTarget } from "../../session-drag.js";
 
 const ROW = 28;
@@ -23,15 +24,24 @@ function worktreeLabel(k, s) {
     .child(div().min_w(0).truncate().text_size(11).text_color(k.faint).child(s.worktree));
 }
 
+function sessionIcon(k, s) {
+  if (s.coordinator) return coordinatorMark(k, coordinatorProject(s), 16);
+  return programIcon(s.program, 13, k.muted) ?? icon("terminal", 13, k.dim);
+}
+
+function titleColor(k, s) {
+  if (s.coordinator) return k.coordinator;
+  return s.status === "idle" && !s.active ? k.muted : k.ink;
+}
+
 function sessionLine(view, k, s, now) {
   const hovered = view.hovered === s.id;
   const time = age(s, now);
   return h_flex().items_center().gap(8)
-    .child(h_flex().w(16).flex_none().justify_center().child(programIcon(s.program, 13, k.muted) ?? icon("terminal", 13, k.dim)))
-    .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(s.status === "idle" && !s.active ? k.muted : k.ink).child(s.title))
-    .when(Boolean(s.coordinator), (el) => el.child(div().id(`s-pin-${s.id}`).flex_none().tooltip("Plans and starts this project's tasks").child(icon("pin", 11, k.dim))))
+    .child(h_flex().w(16).flex_none().justify_center().child(sessionIcon(k, s)))
+    .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(titleColor(k, s)).when(Boolean(s.coordinator), (el) => el.font_weight(600)).child(s.title))
     .when(Boolean(s.worktree), (el) => el.child(worktreeLabel(k, s)))
-    .when(!s.task && hovered && Boolean(s.projectId), (el) => el.child(iconButton(k, `s-link-${s.id}`, "square-pen", "Link to a task", () => openLinkMenu(s))))
+    .when((!s.task || s.task.kind === "work") && hovered && Boolean(s.projectId), (el) => el.child(iconButton(k, `s-link-${s.id}`, "square-pen", "Link to a task", () => openLinkMenu(s))))
     .when(!s.projectId && hovered, (el) => el.child(iconButton(k, `s-file-${s.id}`, "folder-plus", "Add to a project", () => openAssign(s))))
     .child(div().flex_none().text_size(11).text_color(k.faint).child(machineLabel(s.machine)))
     .when(Boolean(time) && s.status === "working", (el) => el.child(div().flex_none().w(26).text_right().text_size(11).text_color(k.faint).child(time)))
@@ -81,50 +91,76 @@ function projectRow(view, k, group, index, folded) {
     .child(div().flex_1().min_w(0).truncate().text_size(13).font_weight(600).text_color(k.ink).child(p.name))
     .when(hovered, (el) => el
       .child(iconButton(k, `${id}-board`, "layers", "Board", () => showBoard(p.id)))
-      .when(!group.coordinator && group.subs.length > 0, (el) => el.child(iconButton(k, `${id}-coordinator`, "pin", "Start coordinator", () => startCoordinator(p.id))))
+      .when(!group.coordinator, (el) => el.child(tintedAction(`${id}-coordinator`, "Coordinator", k.coordinator, () => startCoordinator(p.id))))
       .when(group.subs.length > 0, (el) => el.child(iconButton(k, `${id}-new`, "plus", "New session", () => openStart(p.id)))))
     .when(!hovered && group.sessions.length > 0, (el) => el.child(h_flex().flex_none().gap(3).items_center()
       .child(icon("terminal", 11, k.faint)).child(div().text_size(11.5).text_color(k.faint).child(String(group.sessions.length)))))
     .when(!hovered && group.open > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(k.faint).child(`${group.open} open`)))
+    .when(!hovered && group.toAccept > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(k.columns.review).child(`${group.toAccept} to accept`)))
     .when(folded && (group.status === "working" || group.status === "done"), (el) => el.child(statusMark(k, group.status)));
 }
 
-// One project's repos and sessions, `depth` levels in, its coordinator pinned on top.
-export function projectBody(view, k, group, depth, now) {
-  const rows = group.coordinator ? [sessionRow(view, k, group.coordinator, depth, now)] : [];
+// One project's rows as data, `depth` levels in, its coordinator pinned on top. Kept apart
+// from drawing so the active row's place is known for scrolling to it.
+function bodyEntries(group, depth) {
+  const entries = group.coordinator ? [{ session: group.coordinator, depth }] : [];
   const flat = group.subs.length <= 1;
   for (const sub of group.subs) {
-    if (!flat) rows.push(repoRow(view, k, group, sub, depth));
-    rows.push(...sub.sessions.map((s) => sessionRow(view, k, s, flat ? depth : depth + 1, now)));
+    if (!flat) entries.push({ repo: sub, group, depth });
+    entries.push(...sub.sessions.map((s) => ({ session: s, depth: flat ? depth : depth + 1 })));
   }
-  rows.push(...group.loose.map((s) => sessionRow(view, k, s, depth, now)));
-  if (group.subs.length === 0) rows.push(h_flex().id(`p-empty-${group.project.id}`).h(ROW).pl(8).pr(8).items_center().gap(7).cursor_pointer()
-    .hover((st) => st.bg(k.hover)).children(guides(k, depth))
-    .on_click(() => openProject(group.project.id))
-    .child(div().text_size(12.5).text_color(k.faint).child("Add a repo")));
-  return rows;
+  entries.push(...group.loose.map((s) => ({ session: s, depth })));
+  if (group.subs.length === 0) entries.push({ empty: group, depth });
+  return entries;
 }
 
-function groupRows(view, k, group, index, now) {
-  const folded = view.isFolded(group.project.id, group.sessions.length === 0);
-  const head = projectRow(view, k, group, index, folded);
-  if (folded) return [head, ...group.sessions.filter((s) => s.status === "blocked").map((s) => sessionRow(view, k, s, 1, now))];
-  return [head, ...projectBody(view, k, group, 1, now)];
-}
-
-export function tree(view, model, k) {
-  const now = Date.now();
+function treeEntries(view, model) {
   const kinds = KINDS.filter((kind) => model.groups.some((g) => g.project.kind === kind));
-  const rows = [];
+  const entries = [];
   for (const kind of kinds) {
-    if (kinds.length > 1) rows.push(sectionLabel(k, `kind-${kind}`, KIND_LABEL[kind]));
-    model.groups.filter((g) => g.project.kind === kind).forEach((g) => rows.push(...groupRows(view, k, g, model.groups.indexOf(g), now)));
+    if (kinds.length > 1) entries.push({ label: [`kind-${kind}`, KIND_LABEL[kind]] });
+    for (const group of model.groups.filter((g) => g.project.kind === kind)) {
+      const folded = view.isFolded(group.project.id, group.sessions.length === 0);
+      entries.push({ project: group, index: model.groups.indexOf(group), folded });
+      if (folded) entries.push(...group.sessions.filter((s) => s.status === "blocked").map((s) => ({ session: s, depth: 1 })));
+      else entries.push(...bodyEntries(group, 1));
+    }
   }
   if (model.unsorted.length) {
-    rows.push(sectionLabel(k, "kind-unsorted", "Not in a project"));
-    rows.push(...model.unsorted.map((s) => sessionRow(view, k, s, 0, now)));
+    entries.push({ label: ["kind-unsorted", "Not in a project"] });
+    entries.push(...model.unsorted.map((s) => ({ session: s, depth: 0 })));
   }
-  return v_flex().id("tree").flex_1().min_h(0).pb(10).overflow_y_scrollbar().children(rows);
+  return entries;
+}
+
+function emptyRow(k, group, depth) {
+  return h_flex().id(`p-empty-${group.project.id}`).h(ROW).pl(8).pr(8).items_center().gap(7).cursor_pointer()
+    .hover((st) => st.bg(k.hover)).children(guides(k, depth))
+    .on_click(() => openProject(group.project.id))
+    .child(div().text_size(12.5).text_color(k.faint).child("Add a repo"));
+}
+
+function draw(view, k, entry, now) {
+  if (entry.session) return sessionRow(view, k, entry.session, entry.depth, now);
+  if (entry.repo) return repoRow(view, k, entry.group, entry.repo, entry.depth);
+  if (entry.label) return sectionLabel(k, ...entry.label);
+  if (entry.project) return projectRow(view, k, entry.project, entry.index, entry.folded);
+  return emptyRow(k, entry.empty, entry.depth);
+}
+
+const activeIndex = (entries) => entries.findIndex((e) => e.session?.active);
+
+// The rows of one project's body, and where its active session sits among them.
+export function projectBody(view, k, group, depth, now) {
+  const entries = bodyEntries(group, depth);
+  return { rows: entries.map((e) => draw(view, k, e, now)), active: activeIndex(entries) };
+}
+
+export function tree(view, model, k, scroll) {
+  const now = Date.now();
+  const entries = treeEntries(view, model);
+  const rows = entries.map((e) => draw(view, k, e, now));
+  return { element: v_flex().id("tree").flex_1().min_h(0).pb(10).overflow_y_scrollbar().track_scroll(scroll).children(rows), active: activeIndex(entries) };
 }
 
 export { sessionRow };

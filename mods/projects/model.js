@@ -5,10 +5,10 @@ import { waitingOn } from "./deps.js";
 import { canonical, machineOf, repoPath } from "./machines.js";
 import { terminalsByAddress, waitingOnYou, askOf } from "./attention.js";
 import { worktreeOf } from "./worktrees.js";
-import { IN_FLIGHT } from "./code-review-plan.js";
 import { repoIdsOf } from "./task-repos.js";
 import { COORDINATOR_TITLE, ASK_LABEL, ASKED_LABEL } from "./coordinator-labels.js";
 import { PROJECT_LABEL } from "./terminal-labels.js";
+import { countToAccept } from "./accept-list.js";
 import { isClosing } from "./pending-closes.js";
 
 export const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -65,7 +65,9 @@ function taskTabs(db) {
     const task = row.tab ? byId.get(row.task_id) : null;
     if (task) links.set(row.tab, { task, subprojectId: row.subproject_id });
   }
-  for (const task of db.tasks.filter((t) => t.tab)) links.set(task.tab, { task, subprojectId: task.subproject_id });
+  // A planned task wins over a work item that holds the same tab until work-items.js closes it.
+  const byKind = db.tasks.filter((t) => t.tab).sort((a, b) => (a.kind === "work" ? 0 : 1) - (b.kind === "work" ? 0 : 1));
+  for (const task of byKind) links.set(task.tab, { task, subprojectId: task.subproject_id });
   return links;
 }
 
@@ -118,6 +120,7 @@ export function sessions() {
         projectId: task?.project_id ?? coordinator?.project_id ?? filed?.projectId ?? sp?.project_id ?? null,
         homeProjectId: home?.project_id ?? null,
         title: coordinator ? COORDINATOR_TITLE : sessionTitle(tab, lead, task),
+        ownTitle: sessionTitle(tab, lead, null),
         program: lead?.program ?? null,
         pane: lead?.pane ?? null,
         terminal: lead?.terminal ?? null,
@@ -126,10 +129,11 @@ export function sessions() {
         agentStatus: agentTerminal?.status ?? null,
         app: agentTerminal?.report?.app ?? null,
         doing: agentTerminal?.report?.msg ?? null,
-        waiting: waitingOnYou(agentTerminal, now) && !IN_FLIGHT.has(task?.code_review_state),
+        waiting: waitingOnYou(agentTerminal, now),
         ask: askOf(agentTerminal),
         labels: agentTerminal?.labels ?? {},
         statusAt: agentTerminal?.status_ms ?? null,
+        statusApprox: agentTerminal?.status_approx ?? false,
         active: space.active && tab.active,
         since: tab.working_since ?? tab.changed_at ?? null,
         branch: lead?.branch ?? null,
@@ -155,6 +159,7 @@ export function portfolio() {
       coordinator: mine.find((s) => s.coordinator) ?? null,
       status: mine.reduce((m, s) => urgent(m, s.status), null),
       open: tasks.filter((t) => t.status !== "done").length,
+      toAccept: countToAccept(tasks),
       active: mine.some((s) => s.active),
     };
   });

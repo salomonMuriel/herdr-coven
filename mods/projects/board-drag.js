@@ -4,9 +4,9 @@ import { moveTask, data } from "./store.js";
 import { openDialog } from "./actions.js";
 import { PROJECT_DIALOG, TASK_DIALOG } from "./overlay-sizes.js";
 
-export function newTask(projectId, status = "todo", subprojectId = null) {
+export function newTask(projectId, status = "todo", subprojectId = null, goalId = null) {
   if (!projectId) return openDialog("project", {}, PROJECT_DIALOG);
-  return openDialog("task", { projectId, status, subprojectId }, TASK_DIALOG);
+  return openDialog("task", { projectId, status, subprojectId, goalId }, TASK_DIALOG);
 }
 
 export const openTask = (task) => openDialog("task", { taskId: task.id }, TASK_DIALOG);

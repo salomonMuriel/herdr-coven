@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Bring the board's database up to date: apply the schema/*.sql files it doesn't have yet,
-# in order, and record each in schema_migrations. On an empty database that is
-# 0001_board.sql, which creates the whole board.
+# Bring the board's database up to date: apply the numbered schema/*.sql files it doesn't have
+# yet, in order, and record each in schema_migrations. An empty database gets schema/board.sql,
+# the whole board in one file, and every numbered file recorded as applied.
+#   --baseline    record every numbered file as applied without running any (once, for a board
+#                 made before schema_migrations existed and up to date with schema/)
 #   --lock-down   also turn on row-level security on the board's tables (for Supabase)
 # Works with any Postgres 14+ that board.url reaches. Uses psql when it's installed,
 # otherwise psql from the postgres:18 Docker image.
@@ -9,14 +11,22 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 lock_down=false
-[[ "${1:-}" == "--lock-down" ]] && lock_down=true
+baseline=false
+for arg in "$@"; do
+  case "$arg" in
+    --lock-down) lock_down=true ;;
+    --baseline) baseline=true ;;
+    *) echo "usage: scripts/migrate [--baseline] [--lock-down]" >&2; exit 1 ;;
+  esac
+done
 
 # The password travels in PGPASSWORD, never on a command line other users can see.
-split="$(python3 - "${HERDR_BOARD_URL:-$(python3 "$repo/scripts/herdr_config.py" get board.url)}" <<'PY'
-import sys
+board_url="${HERDR_BOARD_URL:-$(python3 "$repo/bin/herdr_config.py" get board.url)}"
+split="$(BOARD_URL="$board_url" python3 - <<'PY'
+import os
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-parts = urlsplit(sys.argv[1])
+parts = urlsplit(os.environ["BOARD_URL"])
 host = parts.hostname or ""
 if ":" in host:
     host = f"[{host}]"
@@ -43,24 +53,41 @@ run_sql() { "${psql[@]}" "$url" -v ON_ERROR_STOP=1 -q -X "$@"; }
 run_sql -c "set client_min_messages to warning" \
   -c "create table if not exists schema_migrations (name text primary key, applied_at timestamptz not null default now())"
 
-# A board made before schema_migrations existed already has everything 0001 creates.
-run_sql -c "insert into schema_migrations (name)
-  select '0001_board.sql' where to_regclass('task_events') is not null and to_regclass('coordinators') is not null
-    and not exists (select 1 from schema_migrations)"
+migrations=("$repo"/schema/[0-9]*.sql)
+record_all() {
+  for file in "${migrations[@]}"; do
+    run_sql -c "insert into schema_migrations (name) values ('$(basename "$file")') on conflict do nothing"
+  done
+}
 
-applied="$(run_sql -tA -c "select name from schema_migrations")"
-
-for file in "$repo"/schema/*.sql; do
-  name="$(basename "$file")"
-  grep -qxF "$name" <<<"$applied" && continue
-  echo "== $name"
-  run_sql < "$file"
-  run_sql -c "insert into schema_migrations (name) values ('$name')"
-done
+recorded="$(run_sql -tA -c "select count(*) from schema_migrations")"
+has_board="$(run_sql -tA -c "select to_regclass('tasks') is not null")"
+if $baseline; then
+  [[ "$has_board" == "t" ]] || { echo "No board here to baseline; run scripts/migrate without --baseline." >&2; exit 1; }
+  record_all
+  echo "Recorded ${#migrations[@]} migrations as applied."
+elif [[ "$recorded" == "0" && "$has_board" == "t" ]]; then
+  echo "This board has tables but no schema_migrations rows. If it is up to date with schema/," >&2
+  echo "run scripts/migrate --baseline once; otherwise apply the missing files by hand first." >&2
+  exit 1
+elif [[ "$recorded" == "0" ]]; then
+  echo "== board.sql"
+  run_sql < "$repo/schema/board.sql"
+  record_all
+else
+  applied="$(run_sql -tA -c "select name from schema_migrations")"
+  for file in "${migrations[@]}"; do
+    name="$(basename "$file")"
+    grep -qxF "$name" <<<"$applied" && continue
+    echo "== $name"
+    run_sql < "$file"
+    run_sql -c "insert into schema_migrations (name) values ('$name')"
+  done
+fi
 
 if $lock_down; then
   # No policies: APIs that log in as another role see nothing; the tables' owner keeps access.
-  for table in schema_migrations $(sed -n 's/^CREATE TABLE \([a-z_]*\).*/\1/p' "$repo"/schema/*.sql); do
+  for table in schema_migrations $(sed -n 's/^CREATE TABLE \([a-z_]*\).*/\1/p' "$repo/schema/board.sql"); do
     run_sql -c "alter table $table enable row level security"
   done
   echo "Row-level security is on for the board's tables."
