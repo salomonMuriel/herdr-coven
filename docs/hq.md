@@ -33,4 +33,4 @@ any time and the next one carries on:
 
 Claude Code loads the folder's `CLAUDE.md` and the repo's own top-level `CLAUDE.md`, so
 put notes for every coordinator there. The hub's web page shows a project's specs and lets
-you approve or comment on drafts. README.md, "Coordinator", has the rest.
+you approve or comment on drafts. docs/reference.md, "Coordinator", has the rest.

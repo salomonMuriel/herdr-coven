@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run on the standby's machine when the hub is gone: promotes the standby to the board and
-# points every machine at it. README.md, "Board database", has the way back.
+# points every machine at it. docs/reference.md, "Board database", has the way back.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"

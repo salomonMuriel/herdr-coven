@@ -3,7 +3,7 @@
 Installing it? Follow `INSTALL.md` and check with `scripts/doctor`.
 
 Several agents may work on this repo at once, on several machines, and all of them run inside
-the Herdr app this repo customizes. `README.md` is the reference for how the system works:
+the Herdr app this repo customizes. `docs/reference.md` is the reference for how the system works:
 when you change behaviour, update the section that describes it in the same commit.
 
 - Work only in your task's worktree (`.claude/worktrees/<name>`). Don't switch branches

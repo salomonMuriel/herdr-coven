@@ -13,7 +13,7 @@ setup the same box holds the board ([docs/database.md](database.md), option 1). 
   the board when it lives on the box, and an end-of-day digest in the Today view,
 - optionally, a standby copy of the board on one of your machines.
 
-README.md, "Hub service", describes each part.
+docs/reference.md, "Hub service", describes each part.
 
 ## Requirements
 
@@ -67,4 +67,4 @@ With the board on the box, one of your Linux machines with Docker can keep a str
 `examples/config.hub.example.json` (`machine` is its name in the config, `host` its MagicDNS
 name, `dir` where its data lives) and run `scripts/deploy-standby` on that machine. When the
 box dies, `scripts/board-failover` there promotes the copy and points every machine at it.
-README.md, "Board database", has the way back.
+docs/reference.md, "Board database", has the way back.
