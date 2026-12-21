@@ -91,7 +91,8 @@ export function paintRows(paint) {
       else i += 1;
     } else if (char.charCodeAt(0) >= 0x20) put(char);
   }
-  return rows.map((cells) => cells ?? []);
+  // Array.from fills the rows the cursor skipped; map would leave them as holes.
+  return Array.from(rows, (cells) => cells ?? []);
 }
 
 export const rowText = (cells) => Array.from(cells, (cell) => cell?.text ?? " ").join("");

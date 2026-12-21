@@ -3,19 +3,14 @@
 // behave as in the columns.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { shared, setShared } from "herdr";
 import { data } from "../store.js";
 import { openDialog } from "../actions.js";
 import { newTask } from "../board-drag.js";
 import { GOAL_DIALOG } from "../overlay-sizes.js";
 import { icon, tintedAction, stop } from "../controls.js";
 
-const MODE_KEY = "projects.boardMode";
 const CARD_WIDTH = 300;
 const ORDER = { doing: 0, review: 1, todo: 2 };
-
-export const boardMode = () => shared(MODE_KEY) ?? "goals";
-export const setBoardMode = (mode) => setShared(MODE_KEY, mode);
 
 const openGoal = (goal) => openDialog("goal", { goalId: goal.id }, GOAL_DIALOG);
 const newGoal = (projectId) => openDialog("goal", { projectId }, GOAL_DIALOG);

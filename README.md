@@ -21,13 +21,15 @@ machines, and to see which ones need you.
 - **Hub:** an optional always-on computer of yours that sends the alerts, serves the web page and
   cleans up finished work at night.
 
-![A project's board, with its sessions in the sidebar](docs/images/board.png)
+![A project's board, with its sessions and orange coordinator in the sidebar](docs/images/board.png)
 
-![An agent asking for permission in its session](docs/images/sessions.png)
+![The Overview: finished work to accept or send back, then a row per project](docs/images/overview.png)
+
+![An agent blocked on a permission prompt, marked in the sidebar](docs/images/sessions.png)
 
 ![Today, a view of the day across every project](docs/images/today.png)
 
-<img src="docs/images/phone.png" alt="Answering an agent from a phone" width="320">
+<img src="docs/images/phone.png" alt="Answering agents and accepting work from a phone" width="320">
 
 ## Install
 

@@ -15,7 +15,7 @@ from herdr_hub.web_approvals import add_approval_routes
 from herdr_hub.web_projects import add_project_routes
 
 STATIC = Path(__file__).with_name("web_static")
-STATIC_FILES = {"page.css", "page.js", "api.js", "approval.js", "chat.js", "projects.js", "needs.js", "markdown.js", "dom.js", "tree.js"}
+STATIC_FILES = {"page.css", "page.js", "api.js", "approval.js", "chat.js", "projects.js", "glance.js", "needs.js", "markdown.js", "dom.js", "tree.js"}
 LOGIN_HEADER = "tailscale-user-login"
 ALLOWED_KEYS = {"1", "2", "3", "4", "enter", "esc", "up", "down", "tab", "shift+tab", "ctrl+c"}
 

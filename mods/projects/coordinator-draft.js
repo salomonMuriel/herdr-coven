@@ -4,13 +4,13 @@
 // isn't drawn grey counts.
 import { paintRows, rowText, typedText } from "./coordinator-paint.js";
 
-const isRule = (line) => line.trim().length > 10 && /^─+$/.test(line.trim());
+const isRule = (line) => /^─{11,}$/.test((line ?? "").trim());
 const blank = (text) => text.replace(/[\s\u00a0]/g, "") === "";
 
 function inputBox(lines) {
   let start = -1;
   for (let i = lines.length - 1; i > 0; i--) {
-    if (lines[i].trimStart().startsWith("❯") && isRule(lines[i - 1])) {
+    if (lines[i]?.trimStart().startsWith("❯") && isRule(lines[i - 1])) {
       start = i;
       break;
     }

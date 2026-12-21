@@ -13,7 +13,7 @@ from herdr_hub.remote import HcResult
 from herdr_hub.service import build_service
 from herdr_hub.store import now_ms
 from herdr_hub.transcript import parse_transcript, transcript_path
-from herdr_hub.web import create_web_app
+from herdr_hub.web import STATIC, create_web_app
 
 ME = {"Tailscale-User-Login": "me@example.com"}
 
@@ -160,8 +160,10 @@ def test_pages_and_scripts_are_served(client_and_remote: tuple[TestClient, Shell
     client, _ = client_and_remote
     for path in ("/", "/projects", "/projects/p1", "/agents", "/agents/desk/t1"):
         assert client.get(path, headers=ME).status_code == 200
-    for name in ("page.js", "chat.js", "needs.js", "projects.js", "markdown.js", "dom.js", "api.js", "approval.js", "page.css"):
-        assert client.get(f"/static/{name}", headers=ME).status_code == 200
+    files = [path.name for path in STATIC.iterdir() if path.suffix in (".js", ".css")]
+    assert "page.js" in files
+    for name in files:
+        assert client.get(f"/static/{name}", headers=ME).status_code == 200, name
     assert client.post("/api/projects/p1/specs/approve", headers=ME, json={"file": "../etc/passwd"}).status_code == 422
 
 

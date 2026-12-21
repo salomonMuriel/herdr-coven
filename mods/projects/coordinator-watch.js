@@ -15,6 +15,7 @@ import { nudgeIdleWorkers, nudgedHere } from "./coordinator-nudges.js";
 import { hcWithin, inputHoldsDraft, setLabel, SEND_TIMEOUT_MS } from "./coordinator-hc.js";
 import { webAnswers } from "./coordinator-web.js";
 import { COORDINATOR_LABEL, COORDINATED_LABEL, BOARD_PREFIX, ACTED_LABEL, WATCH_AT_LABEL, PERSON_AT_LABEL, coordinatorTabName } from "./coordinator-labels.js";
+import { eachApart } from "./each-apart.js";
 import { rotateIfAsked, rotateRequestLine, rotateItems, rotationPending, markAsked, CALLED_OFF } from "./coordinator-rotate.js";
 
 const SEEN_KEY = "projects.coordinatorSeen";
@@ -40,20 +41,24 @@ export async function watchCoordinators() {
     .map((row) => ({ projectId: row.project_id, coordinator: all.find((s) => s.coordinator === row.project_id) }))
     .filter(({ coordinator }) => coordinator?.terminal);
   for (const { coordinator } of live) await stamp(coordinator);
-  for (const { projectId, coordinator } of live) {
-    nameTab(projectId, coordinator);
-    await labelTerminals(projectId, coordinator, all);
-    const marks = parseMarks(coordinator.labels?.[ACTED_LABEL]);
-    await nudgeIdleWorkers(projectId, all, marks);
-    queueMoments(projectId, all);
-    await queueWebAnswers(projectId, coordinator);
-    if (!(await rotate(projectId, coordinator))) {
-      const items = [...openItems({ projectId, tasks: data().tasks, sessions: all, marks, nudged: nudgedHere }), ...rotateItems(projectId, coordinator)];
-      await deliver(projectId, coordinator, items, await rotateRequest(projectId, coordinator));
-    }
-    // Sends can take minutes; stamping again keeps the hub from taking a slow pass for a stop.
-    await stamp(coordinator);
+  await eachApart(live, ({ projectId }) => projectName(projectId), ({ projectId, coordinator }) => watchCoordinator(projectId, coordinator, all));
+}
+
+const projectName = (projectId) => data().projects.find((p) => p.id === projectId)?.name ?? projectId;
+
+async function watchCoordinator(projectId, coordinator, all) {
+  nameTab(projectId, coordinator);
+  await labelTerminals(projectId, coordinator, all);
+  const marks = parseMarks(coordinator.labels?.[ACTED_LABEL]);
+  await nudgeIdleWorkers(projectId, all, marks);
+  queueMoments(projectId, all);
+  await queueWebAnswers(projectId, coordinator);
+  if (!(await rotate(projectId, coordinator))) {
+    const items = [...openItems({ projectId, tasks: data().tasks, sessions: all, marks, nudged: nudgedHere }), ...rotateItems(projectId, coordinator)];
+    await deliver(projectId, coordinator, items, await rotateRequest(projectId, coordinator));
   }
+  // Sends can take minutes; stamping again keeps the hub from taking a slow pass for a stop.
+  await stamp(coordinator);
 }
 
 // True while a rotation is under way: messages wait, so /clear can't take them, and once it is
@@ -183,8 +188,7 @@ async function holdsDraft(projectId, coordinator) {
   if (!heldSince.has(projectId)) heldSince.set(projectId, Date.now());
   if (Date.now() - heldSince.get(projectId) >= DRAFT_NOTICE_MS && !noticed.has(projectId)) {
     noticed.add(projectId);
-    const project = data().projects.find((p) => p.id === projectId)?.name ?? projectId;
-    notify({ title: `${project} coordinator: board messages are waiting`, body: "They go in once its input is sent or cleared." });
+    notify({ title: `${projectName(projectId)} coordinator: board messages are waiting`, body: "They go in once its input is sent or cleared." });
   }
   return true;
 }

@@ -19,7 +19,8 @@ import { runOf } from "../runs.js";
 import { isSelected, toggleSelected, toggleColumn, runChain } from "../board-select.js";
 import { otherRepos, canStartMore } from "../task-repos.js";
 import { issueNumber } from "../issues.js";
-import { goalsBoard, boardMode, setBoardMode } from "./goals-board.js";
+import { goalsBoard } from "./goals-board.js";
+import { boardMode, setBoardMode } from "../goals-mode.js";
 
 const EMPTY = { todo: "Nothing to do yet", doing: "No agent is on a task", review: "Nothing waiting for review", done: "Nothing finished in 30 days" };
 

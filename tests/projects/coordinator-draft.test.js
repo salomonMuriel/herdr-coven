@@ -60,3 +60,13 @@ test("repeats and cursor moves land in the right cells", () => {
   assert.equal(rowText(paintRows("abcd\x1b[3G\x1b[K")[0]), "ab");
   assert.equal(rowText(paintRows("abcd\x1b[2K")[0]), "");
 });
+
+test("rows the cursor skipped read as blank lines", () => {
+  const skipping = (input) => `\x1b[2J\x1b[1;1Hhello\x1b[6;1H${RULE}\r\n${input}\r\n\x1b[2B${RULE}\x1b[3Bfooter`;
+  const rows = paintRows(skipping("❯"));
+  assert.deepEqual(Array.from(rows, rowText).slice(0, 6), ["hello", "", "", "", "", RULE]);
+  assert.equal(Object.keys(rows).length, rows.length);
+  assert.equal(paintHasDraft(skipping("❯\xa0")), false);
+  assert.equal(paintHasDraft(skipping("❯\xa0typed")), true);
+  assert.equal(paintHasDraft("\x1b[5;1Hno box here"), null);
+});

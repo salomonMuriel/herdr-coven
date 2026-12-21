@@ -15,6 +15,7 @@ import { requestPull, KINDS } from "./store.js";
 import { markWritten } from "./db.js";
 import { TOKENS } from "./skins/tokens.js";
 import { newTask, openTaskById } from "./board-drag.js";
+import { adoptOldBoardMode } from "./goals-mode.js";
 import { startFromCommand } from "./start-guard.js";
 import { openScratch } from "./skins/parts.js";
 import { startCoordinator } from "./coordinator.js";
@@ -66,6 +67,7 @@ export default class Projects extends View {
     // The head pads for the traffic lights only outside fullscreen, read from window().
     if (this.view === "head") cx.timer.every(30000, (cx) => cx.notify());
     if (this.view === "board") {
+      adoptOldBoardMode();
       this.overviewScroll = ScrollHandle.new();
       this.overviewJump = overviewJump();
       this.keepTodayFresh(cx);
